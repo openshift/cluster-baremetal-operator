@@ -111,7 +111,7 @@ func getServerInternalIPs(osclient osclientset.Interface) ([]string, error) {
 		return nil, nil
 	case osconfigv1.KubevirtPlatformType:
 		return nil, nil
-	case osconfigv1.NonePlatformType:
+	case osconfigv1.NonePlatformType, osconfigv1.ExternalPlatformType:
 		return nil, nil
 	default:
 		err = fmt.Errorf("cannot detect server API VIP: attribute not supported on platform: %v", infra.Status.PlatformStatus.Type)
