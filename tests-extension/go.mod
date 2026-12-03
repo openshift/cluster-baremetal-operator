@@ -1,6 +1,6 @@
 module github.com/openshift/cluster-baremetal-operator-tests-extension
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/go-bindata/go-bindata/v3 v3.1.3
