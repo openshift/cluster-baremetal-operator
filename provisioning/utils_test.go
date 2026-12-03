@@ -175,6 +175,30 @@ func TestGetIronicIPs(t *testing.T) {
 			},
 			expectedIPs: []string{"192.168.111.22"},
 		},
+		{
+			name: "External with no API VIPs falls back to pod IPs",
+			info: &ProvisioningInfo{
+				ProvConfig: &metal3iov1alpha1.Provisioning{
+					Spec: *disabledProvisioning().build(),
+				},
+				Namespace: "openshift-machine-api",
+				Client:    fakekube.NewSimpleClientset(metal3Pod),
+				OSClient: fakeconfigclientset.NewSimpleClientset(
+					&osconfigv1.Infrastructure{
+						TypeMeta: metav1.TypeMeta{
+							Kind:       "Infrastructure",
+							APIVersion: "config.openshift.io/v1",
+						},
+						ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
+						Status: osconfigv1.InfrastructureStatus{
+							PlatformStatus: &osconfigv1.PlatformStatus{
+								Type: osconfigv1.ExternalPlatformType,
+							},
+						},
+					}),
+			},
+			expectedIPs: []string{"192.168.111.22"},
+		},
 	}
 
 	for _, tc := range tCases {

@@ -9,6 +9,7 @@ import (
 
 	configv1 "github.com/openshift/api/config/v1"
 	fakeconfigclientset "github.com/openshift/client-go/config/clientset/versioned/fake"
+	metal3iov1alpha1 "github.com/openshift/cluster-baremetal-operator/api/v1alpha1"
 )
 
 func TestIsEnabled(t *testing.T) {
@@ -52,6 +53,12 @@ func TestIsEnabled(t *testing.T) {
 		{
 			name:          "NonePlatform",
 			infra:         &infra,
+			expectedError: false,
+			isEnabled:     true,
+		},
+		{
+			name:          "ExternalPlatform",
+			infra:         withPlatformType(infra, configv1.ExternalPlatformType),
 			expectedError: false,
 			isEnabled:     true,
 		},
@@ -113,5 +120,32 @@ func TestIsEnabled(t *testing.T) {
 			}
 			assert.Equal(t, tc.isEnabled, IsEnabled(ef), "enabled results did not match")
 		})
+	}
+}
+
+func TestExternalPlatformMatchesNoneProvisioningNetworks(t *testing.T) {
+	noneInfra := &configv1.Infrastructure{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
+		Status: configv1.InfrastructureStatus{
+			PlatformStatus: &configv1.PlatformStatus{
+				Type: configv1.NonePlatformType,
+			},
+		},
+	}
+	externalInfra := noneInfra.DeepCopy()
+	externalInfra.Status.PlatformStatus.Type = configv1.ExternalPlatformType
+
+	noneFeatures, err := EnabledFeatures(context.TODO(), fakeconfigclientset.NewSimpleClientset(noneInfra))
+	assert.NoError(t, err)
+	externalFeatures, err := EnabledFeatures(context.TODO(), fakeconfigclientset.NewSimpleClientset(externalInfra))
+	assert.NoError(t, err)
+
+	assert.Equal(t, noneFeatures, externalFeatures)
+	for _, mode := range []metal3iov1alpha1.ProvisioningNetwork{
+		metal3iov1alpha1.ProvisioningNetworkDisabled,
+		metal3iov1alpha1.ProvisioningNetworkUnmanaged,
+		metal3iov1alpha1.ProvisioningNetworkManaged,
+	} {
+		assert.Truef(t, externalFeatures.ProvisioningNetwork[mode], "platform External should enable provisioning network %s", mode)
 	}
 }
