@@ -8,7 +8,7 @@
 
 | Field | Value |
 |---|---|
-| Identifier | `TP-OCPSTRAT-2645-v1.8` |
+| Identifier | `TP-OCPSTRAT-2645-v1.9` |
 | Feature | [OCPSTRAT-2645](https://redhat.atlassian.net/browse/OCPSTRAT-2645) — [TP] Enable IPE on OCP: asynchronous metric collection and performance |
 | Engineering epic | [METAL-1669](https://redhat.atlassian.net/browse/METAL-1669) |
 | Test plan task | [METAL-2013](https://redhat.atlassian.net/browse/METAL-2013) |
@@ -16,7 +16,7 @@
 | Component under test | `ironic-image` (Ironic conductor plus `ironic-prometheus-exporter` container), with integration through `cluster-baremetal-operator` (CBO) and Cluster Monitoring Operator (CMO) |
 | QA contact | Jad Haj Yahya |
 | Status | Draft |
-| Date | 2026-11-26 |
+| Date | 2026-12-07 |
 
 **Revision history**
 
@@ -31,6 +31,7 @@
 | v1.6 | 2026-11-10 | Review fixes and self-review: rendered config path (TC-IPE-001/002); DEBUG is the default log level (F-16, TC-IPE-035); TC-IPE-011/012 distinguish async from sync; maintenance/state rules (TC-IPE-021, Q5); churn-based TC-IPE-034/036; upgrade expectations (TC-IPE-047); IPv6 exporter binding (TC-IPE-050, RK-13); host-specific async evidence and all Ironic error strings (TC-IPE-052, Q8); matched timeouts for L2 acceptance; Redfish scheme definition (§2.3.1); TC-IPE-051 deferral rule and 3+1 hardware for TC-IPE-044 (§7, §11.1); provisional thresholds (RK-2); stale files for deleted nodes (RK-12). |
 | v1.7 | 2026-11-11 | Review fixes: TC-IPE-011 places the slow nodes at the front of the collector's queue and uses each slow node's actual completion time; TC-IPE-036 requires every replacement node to produce a notification before it is deleted. |
 | v1.8 | 2026-11-26 | Architect review: OCPSTRAT-2645 is Tech Preview, not GA; baseline moved to ironic-image `5fdaa23` (#973, async collection on by default, `enable_async_collection`); sync performance baseline is a pre-#973 5.1 nightly; deprecated `Power`/`Thermal` handling removed from scope (handled as a bug); scale target and installation method clarified; in-cluster IPMI regression case added (TC-IPE-054). |
+| v1.9 | 2026-12-07 | Architect answers to the open questions: async options from upstream change 1007649 (R15); host-specific async log message; 60 s interval kept (telco requirement); same-build sync baseline via `OS_SENSOR_DATA__ENABLE_ASYNC_COLLECTION=false`; IPI-only scope with telco scenarios tested by Telco; new RK-14 (`wait_timeout` longer than the interval). |
 
 ---
 
@@ -98,6 +99,7 @@ On OCP, CBO sets the Ironic environment, so the effective defaults differ from t
 | R12 | Docs epic — [OSDOCS-17339](https://redhat.atlassian.net/browse/OSDOCS-17339) |
 | R13 | Scale design doc (linked from R1) |
 | R14 | IEEE 829-2008, Standard for Software and System Test Documentation |
+| R15 | Upstream Ironic "Async Sensor Data Collection" (merged) — https://review.opendev.org/c/openstack/ironic/+/1007649 (options in `ironic/conf/sensor_data.py`, collection in `ironic/conductor/manager.py`) |
 
 ---
 
@@ -124,7 +126,7 @@ On OCP, CBO sets the Ironic environment, so the effective defaults differ from t
 | F-2 | A slow, unresponsive, or erroring BMC does not block or delay collection for other nodes | METAL-1966, R3 |
 | F-3 | Async collection does not delay other periodic conductor tasks (power-state sync, provisioning, inspection, cleaning) | R1 NFR Performance |
 | F-4 | The collection interval holds and the minimum-interval rule is respected. Effective default: **60 s on OCP** (CBO `sensorCollectionInterval`, API minimum 60 s); 160 s only for standalone `ironic-image`. No BMC is polled more often than every 60 s. The conflict with the upstream ≥120 s guidance is tracked as RK-10. | ironic.conf.j2, CBO §2.3.1 |
-| F-5 | Concurrency limits and timeouts for async requests work as configured. Option names come from the R3/R4 implementation. | R3, R4 |
+| F-5 | Concurrency limits and timeouts for async collection work as configured: `[sensor_data]async_workers` (default 200) caps how many nodes are collected at once, and `[sensor_data]wait_timeout` (default 300 s) bounds the async batch. `enable_async_collection` defaults to `false` upstream; ironic-image sets it to `true` whenever sensor data is enabled. | R15 |
 | F-6 | `$expand` reduces the Redfish request count per node per cycle | METAL-1646 |
 
 ### 4.2 Performance and scalability
@@ -173,6 +175,7 @@ On OCP, CBO sets the Ironic environment, so the effective defaults differ from t
 | Smartctl metrics (RFE-5596) | Separate RFE, not committed |
 | Reading sensors from `PowerSubsystem`/`ThermalSubsystem` and falling back to the deprecated `Power`/`Thermal` resources (METAL-1448) | Not implemented in Ironic yet and handled as a bug, outside this increment. The behavior will depend on hardware and firmware versions. Former F-15 and TC-IPE-031/032 were removed in v1.8. |
 | Non-Redfish drivers (IPMI, iDRAC-WSMAN, iLO legacy) | Async client targets Redfish only. Regression checks only: TC-IPE-024 (component) and TC-IPE-054 (in-cluster IPMI BMH) verify these do not regress when sensor data is enabled. |
+| ACM/ZTP-installed clusters and telco deployment scenarios | This plan covers IPI only. Telco tests with the hardware they want in the scenario they will use (architect, 2026-12-07; PM and the Ironic lead to confirm). |
 | Full 3500-SNO hub federation scale | Owned by RHACM/Observability scale teams. This plan measures per-cluster contribution (series count, sample rate) for extrapolation. |
 | OKD/SCOS image variants | Not a product deliverable for this feature |
 
@@ -194,7 +197,7 @@ On OCP, CBO sets the Ironic environment, so the effective defaults differ from t
 
 ### 6.2 Techniques
 
-- **Baseline comparison:** run the same performance scenarios against the **sync baseline** and the 5.1 async image. Because #973 enables async collection whenever IPE is enabled, the sync baseline is the last OCP 5.1 nightly built before ironic-image `5fdaa23`; this keeps the release otherwise the same and isolates the async change. Setting `OS_SENSOR_DATA__ENABLE_ASYNC_COLLECTION=false` on the current image is an alternative only if Dev confirms the sync path stays supported (Open Question 10). Record which baseline each run used. Async must not be worse on any measured axis and must improve cycle duration under BMC latency.
+- **Baseline comparison:** run the same performance scenarios against the **sync baseline** and the 5.1 async image. Because ironic-image sets `enable_async_collection = true` whenever sensor data is enabled (#973), the sync baseline is the same 5.1 image with `OS_SENSOR_DATA__ENABLE_ASYNC_COLLECTION=false`, which keeps all collection on the sync path (architect, Open Question 10). This isolates the async change within the same build. The performance runs use the standalone environment (§11.2), where the override is a container environment variable. The last 5.1 nightly before ironic-image `5fdaa23` is a fallback baseline. Record which baseline each run used. Async must not be worse on any measured axis and must improve cycle duration under BMC latency.
 - **Fault injection:** a fake Redfish proxy (sushy-tools emulator or mitmproxy) adds delay, timeouts, HTTP 5xx/401/404, malformed JSON, and connection resets for a subset of nodes.
 - **Equivalence partitioning** for the interval (`<60` rejected by the API, `=60` OCP default, `120`, `160` standalone default, large) and for concurrency/timeout settings.
 - **Label-set comparison:** before and after restarts and BMC firmware resets, record the full label set of every active `{job="metal3-state"}` series and diff the two sets. Take each snapshot from an instant query of `{job="metal3-state"}` or from the raw IPE `/metrics` output. Do not use `/api/v1/series`: it also returns inactive series inside its time range, so old and new label sets can both appear and hide a change. Both snapshots must contain Redfish sensor series (`baremetal_*_status`, `baremetal_temp_*_celsius`) for every tested host; a snapshot with only `up` and scrape metrics is invalid. Any added, removed, or changed label value is churn. `count by (__name__)` is only a summary, because a label can change while the count stays the same.
@@ -213,7 +216,7 @@ Priority: **P1** = release-blocking, **P2** = high, **P3** = nice to have.
 | TC-IPE-003 | Exporter entrypoint starts and serves `/metrics` | Run `runironic-exporter` sharing `/shared` with the conductor; `curl :9608/metrics` | HTTP 200, Prometheus text format, 4 gunicorn workers, no interface-detection failure (dummy `PROVISIONING_IP`) | P1 | F-10 |
 | TC-IPE-004 | Custom host/port | Set `FLASK_RUN_HOST`/`FLASK_RUN_PORT` | Exporter binds to the given address | P3 | F-22 |
 | TC-IPE-005 | `OS_` override takes precedence | `SEND_SENSOR_DATA=true` plus `OS_SENSOR_DATA__INTERVAL=300` | Effective interval is 300 s (confirmed in log timestamps) | P2 | F-22 |
-| TC-IPE-006 | Async tuning options can be overridden | Set the async concurrency/timeout options from R3/R4 through `OS_` vars | Options take effect (observable concurrency and timeout behavior) | P2 | F-5 |
+| TC-IPE-006 | Async tuning options can be overridden | Set `OS_SENSOR_DATA__ASYNC_WORKERS`, `OS_SENSOR_DATA__WAIT_TIMEOUT`, and `OS_SENSOR_DATA__ENABLE_ASYNC_COLLECTION=false` (one at a time) | Concurrent BMC connections at the emulator ≤ `async_workers`; the async batch is cut off at `wait_timeout`; with `enable_async_collection=false` the conductor logs show only the sync path | P2 | F-5 |
 
 #### 6.3.2 Asynchronous collection behavior (component, virtual BMCs)
 
@@ -228,7 +231,7 @@ Priority: **P1** = release-blocking, **P2** = high, **P3** = nice to have.
 | TC-IPE-016 | Provisioning during collection | Deploy/clean 5 nodes while collection runs on 100 | Provisioning succeeds; deploy time within ±10% of baseline with collection off | P1 | F-3 |
 | TC-IPE-017 | Interval holds | Default interval (60 s as set by CBO on OCP; 160 s standalone); measure 10 cycles | Cycle start drift ≤ 5 s; no overlapping cycles for a node | P1 | F-4 |
 | TC-IPE-018 | Overlapping cycle protection | Interval 60 s (CBO minimum) and 120 s; BMC latency forces cycle > interval | A node is not polled again while its previous request is still in flight (no request pile-up) | P1 | F-4, F-12 |
-| TC-IPE-019 | Concurrency limit respected | Set concurrency limit to X with 200 nodes | Concurrent BMC connections ≤ X (measured at the emulator) | P2 | F-5 |
+| TC-IPE-019 | Concurrency limit respected | Set `[sensor_data]async_workers` to X (for example 50; default 200) with 200 nodes | Concurrent BMC connections ≤ X (measured at the emulator) | P2 | F-5 |
 | TC-IPE-020 | `$expand` reduces Redfish calls | Count requests per node per cycle on an `$expand`-capable emulator vs. an emulator without `$expand` | Fewer requests with `$expand`; correct fallback when `$expand` is not advertised in `ProtocolFeaturesSupported` | P2 | F-6 |
 | TC-IPE-021 | Node lifecycle states | Nodes in `enroll`, `manageable`, `available`, `active`, maintenance mode | Only nodes in the `active` provision state and not in maintenance are collected (`[sensor_data]enable_for_undeployed_nodes=False`; the baseline always skips maintenance nodes and has no option to include them) | P2 | F-1 |
 | TC-IPE-022 | Node add/delete during collection | Enroll and delete nodes mid-cycle | No errors for deleted nodes beyond one cycle; new nodes appear within ≤ 2 intervals | P2 | F-1 |
@@ -261,17 +264,17 @@ Priority: **P1** = release-blocking, **P2** = high, **P3** = nice to have.
 | TC-IPE-049 (OCP-91036) | Customization of the interval | 1) Read `spec.prometheusExporter.sensorCollectionInterval`. 2) Patch it to `59`. 3) Patch it to `120` (or `180` if already 120). 4) Delete the metal3 pod. | 1) `OS_SENSOR_DATA__INTERVAL` in `metal3-ironic` equals the spec value (60 if unset). 2) API rejects the patch (minimum 60); spec unchanged. 3) metal3 pod rolls out; env equals the new value. 4) Value persists after the pod restart; `baremetal` ClusterOperator Available | P2 | F-22, F-4 |
 | TC-IPE-050 | TLS / FIPS / IP families | Run TC-IPE-040..043 on FIPS-enabled, IPv6-only, and dual-stack clusters | All pass on FIPS and IPv4-primary dual-stack. **Known gap:** on IPv6-only and IPv6-primary clusters, expect `up{job="metal3-state"}` = 0, because `runironic-exporter` binds `0.0.0.0`, CBO sets no `FLASK_RUN_HOST`, and the pod uses `hostNetwork` (RK-13) | P2 | F-24 |
 | TC-IPE-051 | Exporter security | Inspect the ServiceMonitor endpoint and reach 9608 from a non-monitoring pod and from the node network | Scrape uses CMO-managed TLS/auth; the endpoint does not serve unauthenticated clients; no BMC credentials in metrics or logs. **Known gap:** the ServiceMonitor currently has no TLS/auth and the metal3 pod uses `hostNetwork`, so 9608 serves plain HTTP on the node IP. This case is expected to fail until RK-11 is resolved. | P1 | F-19 |
-| TC-IPE-052 (OCP-90726) | In-cluster BMC sensor collection | Prerequisite: at least one deployed BMH with a Redfish/iDRAC BMC address. Skip otherwise; TP sign-off requires a run that meets it. With IPE enabled: check `SEND_SENSOR_DATA` and `send_sensor_data` in `metal3-ironic`; record each deployed Redfish/iDRAC host's `baremetal_last_payload_timestamp_seconds` from `/metrics` (if present); read the conductor logs; wait up to 2 intervals and read `/metrics` again | `SEND_SENSOR_DATA=true`; during the observation window the conductor logs show the async path for the tested host: an async-path message that names it (for example `queued for async sensor data collection`). An aggregate async node count is not enough, because it does not identify the host. If the 5.1 implementation logs no host-specific async message, T1 records this and a host-specific signal is agreed with Dev (Open Question 8). None of the Ironic sensor errors appear for the tested host: `Failed to get sensor data`, `could not get sensor data`, `could not parse sensor data`. A summary that reports only sync nodes does not pass, because the synchronous collector also logs `Completed sending sensor data` and can produce fresh Redfish metrics. In T1, confirm the exact 5.1 async log messages and their log level against the pinned Ironic commit; the baseline logs the completion summary only at DEBUG. For at least one deployed Redfish/iDRAC host (the tested host), a single notification file `/shared/ironic_prometheus_exporter/<node_name>-hardware.redfish.metrics` (or `-hardware.idrac.metrics`) was written during the observation window and contains both a `baremetal_last_payload_timestamp_seconds` newer than the recorded value (or new) and at least one Redfish sensor metric (`baremetal_temperature_status`, `baremetal_power_status`, `baremetal_fan_status`, `baremetal_drive_status`, or `baremetal_temp_<context>_celsius`). A fresh timestamp from one file combined with sensor metrics from another file for the same `node_name` (for example a file left over from before a driver change) does not pass. None of the following pass on their own: a fresh timestamp without sensor metrics (IPE writes the timestamp even when the parser finds no sensors), a timestamp from an IPMI or other non-Redfish host, a queued attempt, or a retained, unchanged series (IPE keeps serving files from earlier notifications). `ironic_*` process timings alone do not pass either | P1 | F-1, F-17 |
+| TC-IPE-052 (OCP-90726) | In-cluster BMC sensor collection | Prerequisite: at least one deployed BMH with a Redfish/iDRAC BMC address. Skip otherwise; TP sign-off requires a run that meets it. With IPE enabled: check `SEND_SENSOR_DATA` and `send_sensor_data` in `metal3-ironic`; record each deployed Redfish/iDRAC host's `baremetal_last_payload_timestamp_seconds` from `/metrics` (if present); read the conductor logs; wait up to 2 intervals and read `/metrics` again | `SEND_SENSOR_DATA=true`; during the observation window the conductor logs show `Node <node> queued for async sensor data collection` for the tested host (logged at DEBUG, which is the default level; R15). An aggregate async node count is not enough, because it does not identify the host. None of the Ironic sensor errors appear for the tested host: `Failed to get sensor data`, `Failed to get async sensor data`, `could not get sensor data`, `could not parse sensor data`. A summary that reports only sync nodes does not pass, because the synchronous collector also logs `Completed sending sensor data` and can produce fresh Redfish metrics. For at least one deployed Redfish/iDRAC host (the tested host), a single notification file `/shared/ironic_prometheus_exporter/<node_name>-hardware.redfish.metrics` (or `-hardware.idrac.metrics`) was written during the observation window and contains both a `baremetal_last_payload_timestamp_seconds` newer than the recorded value (or new) and at least one Redfish sensor metric (`baremetal_temperature_status`, `baremetal_power_status`, `baremetal_fan_status`, `baremetal_drive_status`, or `baremetal_temp_<context>_celsius`). A fresh timestamp from one file combined with sensor metrics from another file for the same `node_name` (for example a file left over from before a driver change) does not pass. None of the following pass on their own: a fresh timestamp without sensor metrics (IPE writes the timestamp even when the parser finds no sensors), a timestamp from an IPMI or other non-Redfish host, a queued attempt, or a retained, unchanged series (IPE keeps serving files from earlier notifications). `ironic_*` process timings alone do not pass either | P1 | F-1, F-17 |
 | TC-IPE-053 (OCP-91037) | Disable default rules only | Patch `disableDefaultPrometheusRules=true`, then `false` | `true`: `PrometheusRule/metal3-defaults` deleted and its groups unloaded from CMO Prometheus; ServiceMonitor and port 9608 remain; `up{job="metal3-state"}` stays `1`; metal3 pod not restarted. `false`: rule recreated and groups reloaded | P2 | F-25 |
 | TC-IPE-054 | IPMI BMH regression | Cluster with at least one deployed IPMI BMH (and a Redfish BMH where available); enable IPE; observe 3 intervals | The IPMI BMH keeps its provisioning state and operationalStatus; no sensor-collection errors or async-path errors for the IPMI node in the conductor logs; its metrics (if any) keep the pre-async behavior; Redfish hosts are unaffected | P2 | F-1, F-24 |
 
 #### 6.3.5 Performance and scale
 
-Run each scenario with the sync baseline (§6.2) and the 5.1 async image. BMC latency profiles: **L0** = 0.2 s; **L1** = 2 s; **L2** = 5% of nodes **delayed**, plus 5% of nodes that never respond and **time out**. Use one fixed delay for both the baseline and async runs: 30 s, or half the lower of the two images' per-request timeouts if that is shorter, so both images face the same workload. Configure both images with the same per-request timeout and record the timeout used in each run. The L2 acceptance comparison is valid only with matched timeouts. If the baseline image cannot be set to match, run the acceptance comparison with a delay-only L2 profile (no time-out group), and report the mixed-timeout run separately for information. Excluding the time-out nodes is not enough: in the sync collector a timed-out request holds a shared worker and delays successful nodes. Record which nodes are in each group.
+Run each scenario with the sync baseline (§6.2) and the 5.1 async image. **Timeouts:** the async path bounds the whole batch with `[sensor_data]wait_timeout` (default 300 s), and each BMC request is bounded by the Redfish client's HTTP timeout. "Per-request timeout" in this plan means the HTTP timeout; record both values for every run (RK-14). BMC latency profiles: **L0** = 0.2 s; **L1** = 2 s; **L2** = 5% of nodes **delayed**, plus 5% of nodes that never respond and **time out**. Use one fixed delay for both the baseline and async runs: 30 s, or half the lower of the two images' per-request timeouts if that is shorter, so both images face the same workload. Configure both images with the same per-request timeout and record the timeout used in each run. The L2 acceptance comparison is valid only with matched timeouts. If the baseline image cannot be set to match, run the acceptance comparison with a delay-only L2 profile (no time-out group), and report the mixed-timeout run separately for information. Excluding the time-out nodes is not enough: in the sync collector a timed-out request holds a shared worker and delays successful nodes. Record which nodes are in each group.
 
 | TC ID | Title | Load | Metrics captured | Acceptance | Pri | Trace |
 |---|---|---|---|---|---|---|
-| TC-IPE-060 | Cycle duration vs node count | 50/100/250/500 nodes × L0/L1/L2 | Cycle duration: time from cycle start until every node's request has either completed or reached the configured timeout, taken from conductor logs and the emulator request log. A timed-out node may write no notification, so the last notification does not mark the end of the cycle. Also recorded: notification latency per successful node, and the number of nodes that failed or timed out | Async ≤ sync at L0; async ≥ 50% faster at L1/L2 at 250+ nodes (final threshold agreed with Dev); cycle duration < the configured interval at 500 nodes/L1, run at both 60 s and 120 s (RK-10). At L2, the failed/timed-out nodes are exactly the nodes in the time-out group; every delayed node succeeds and writes a notification | P1 | F-8 |
+| TC-IPE-060 | Cycle duration vs node count | 50/100/250/500 nodes × L0/L1/L2 | Cycle duration: time from cycle start until every node's request has either completed or reached the configured timeout, taken from conductor logs and the emulator request log. A timed-out node may write no notification, so the last notification does not mark the end of the cycle. Also recorded: notification latency per successful node, and the number of nodes that failed or timed out | Async ≤ sync at L0; async ≥ 50% faster at L1/L2 at 250+ nodes (final threshold agreed with Dev); cycle duration < the 60 s interval set by CBO at 500 nodes/L1 (RK-10). At L2, the failed/timed-out nodes are exactly the nodes in the time-out group; every delayed node succeeds and writes a notification | P1 | F-8 |
 | TC-IPE-061 | Conductor resource overhead | Same matrix | CPU (avg/p95), RSS, greenthreads/threads, open fds, DB connections | Overhead vs. collection off ≤ documented budget (required by R1 NFR); no monotonic growth over 24 h | P1 | F-7 |
 | TC-IPE-062 | API latency under collection | 250 nodes/L2; run `baremetal node list/show` loop | p50/p95/p99 API latency | p95 within +20% of collection-off baseline | P1 | F-9 |
 | TC-IPE-063 | Exporter scaling | 500 nodes | `/metrics` response time, payload size, series count, gunicorn worker CPU/RSS | Response < scrape timeout (default 10 s) with margin ≥ 50%; series/node recorded for capacity docs | P1 | F-10 |
@@ -304,7 +307,7 @@ Run each scenario with the sync baseline (§6.2) and the 5.1 async image. BMC la
 | TC-IPE-049 | OCP-91036 | Automated | Interval only (the CR exposes no other collection setting) |
 | TC-IPE-050 | existing specs | CI config | Run 040–043 in FIPS, IPv6, and dual-stack lanes (METAL-1670) |
 | TC-IPE-051 | — | Blocked | Expected to fail until RK-11 is decided; automate once the target behavior is agreed |
-| TC-IPE-052 | OCP-90726 | Partially automated | The spec checks that the series is present. Not yet implemented (follow-up in #683): skip unless a deployed Redfish/iDRAC BMH exists (it currently skips only when no BMH is deployed), require one fresh notification file for a Redfish host that holds both an advancing timestamp and a sensor metric, and require async-path evidence that names the tested host (it also accepts a sync-only summary), and check for the `could not parse sensor data` error (it checks only the other two) |
+| TC-IPE-052 | OCP-90726 | Partially automated | The spec checks that the series is present. Not yet implemented (follow-up in #683): skip unless a deployed Redfish/iDRAC BMH exists (it currently skips only when no BMH is deployed), require one fresh notification file for a Redfish host that holds both an advancing timestamp and a sensor metric, and require async-path evidence that names the tested host (it also accepts a sync-only summary), and check for the `could not parse sensor data` and `Failed to get async sensor data` errors |
 | TC-IPE-053 | OCP-91037 | Automated | |
 | TC-IPE-054 | — | Not automated | Needs a CI lane with an IPMI (vbmc) BMH |
 
@@ -342,7 +345,7 @@ Run each scenario with the sync baseline (§6.2) and the 5.1 async image. BMC la
 
 ## 9. Test Deliverables
 
-- This test plan (`TP-OCPSTRAT-2645-v1.8`)
+- This test plan (`TP-OCPSTRAT-2645-v1.9`)
 - Test case specifications in Polarion (linked to METAL-1671 / METAL-2013)
 - Automated test code: Ginkgo e2e PRs, the component test suite, and the perf harness scripts
 - Prow periodic job configuration (METAL-1670)
@@ -363,7 +366,7 @@ Run each scenario with the sync baseline (§6.2) and the 5.1 async image. BMC la
 | T4 | Implement and run the component suite on fork PRs | T3 | METAL-1672 |
 | T5 | Implement the Ginkgo e2e cases; land CBO PR #683 coverage | T2 | METAL-1671, OCPBUGS-130526 |
 | T6 | Add e2e to Prow periodics | T5 | METAL-1670 |
-| T7 | Capture the sync performance baseline on the last 5.1 nightly before ironic-image `5fdaa23` | T3 | — |
+| T7 | Capture the sync performance baseline (same 5.1 image with `OS_SENSOR_DATA__ENABLE_ASYNC_COLLECTION=false`, §6.2) | T3 | — |
 | T8 | Run 5.1 async performance and scale runs; write the perf report | T7, async merged | — |
 | T9 | Hardware validation on the Dell/HPE BoM | Lab access | — |
 | T10 | RHACM federation validation | 5.1 cluster + RHACM hub | — |
@@ -391,11 +394,11 @@ Each server needs a recent BMC firmware (iDRAC 9/10, iLO 6/7).
 - Hypervisor host(s) able to run 500 sushy-tools emulated Redfish BMCs (fake-system or libvirt-backed), plus a latency/fault-injection proxy.
 - A standalone `ironic-image` deployment (podman) on a host comparable to an OCP control-plane node (8 vCPU / 32 GiB).
 - An OCP 5.1 dev-scripts / IPI bare-metal environment with virtual-media BMCs.
-- **Installation method:** all clusters under test are installed with IPI (dev-scripts for virtual BMCs, IPI bare metal for hardware). The RHACM cases (TC-IPE-048, 067) use IPI-installed managed clusters imported into the hub. ACM/ZTP-installed clusters are not covered (Open Question 9).
+- **Installation method:** all clusters under test are installed with IPI (dev-scripts for virtual BMCs, IPI bare metal for hardware). The RHACM cases (TC-IPE-048, 067) use IPI-installed managed clusters imported into the hub. ACM/ZTP-installed clusters are not covered; Telco tests their own deployment scenario on the hardware they use (Open Question 9).
 
 ### 11.3 Software
 
-- OCP 5.1 nightly payloads, including the last nightly before ironic-image `5fdaa23` as the sync baseline (§6.2); an OCP 5.0 GA payload for the upgrade case (TC-IPE-047).
+- OCP 5.1 nightly payloads (the sync baseline uses the same image with the async override, §6.2; the last nightly before ironic-image `5fdaa23` is a fallback); an OCP 5.0 GA payload for the upgrade case (TC-IPE-047).
 - RHACM (version supported with OCP 5.1) with the Observability addon and S3-compatible object storage.
 - Prometheus/Grafana for perf telemetry; `promtool`; `oc`, `baremetal` CLI; `curl`/`jq`.
 - Polarion, Prow CI access.
@@ -458,10 +461,11 @@ Dates follow the OCP 5.1 release milestones. Adjust when the 5.1 dates are final
 | RK-7 | Priority conflict in R1: the text names Dell and HPE both as Prio 1, the BoM lists HPE as Prio 2 | — | Low | This plan follows the BoM (HPE = Prio 2); PM to confirm |
 | RK-8 | RHACM federation might be in 5.1 scope or might only be regression from OCPSTRAT-3074 | — | Med | Treated as P1 regression (TC-IPE-048); PM to confirm |
 | RK-9 | Eventlet-to-threading/asyncio changes in Ironic interact with gunicorn/IPE | Low | Med | Covered by component soak (TC-IPE-065) |
-| RK-10 | CBO defaults `sensorCollectionInterval` to 60 s and accepts 60 s, while the `ironic-image` guidance says the interval must not go below 120 s. At 60 s, BMC load and cycle overlap risk are higher than the 160 s baseline assumes. | High | High | Architect to decide whether to keep the 60 s default/minimum or raise it to ≥120 s (Open Question 6). Run TC-IPE-018/060/064 at 60 s as well as 120 s. Docs (OSDOCS-17339) must state the effective OCP default. |
+| RK-10 | CBO sets `sensorCollectionInterval` to 60 s (default and minimum), while the `ironic-image` guidance says the interval must not go below 120 s. **Decision (architect, 2026-12-07): keep 60 s, a telco requirement.** The remaining risk is higher BMC load and cycle overlap than the 160 s rendered default assumes. | Med | High | Run TC-IPE-018/060/064 at 60 s. Docs (OSDOCS-17339) must state the 60 s OCP default. |
 | RK-11 | The IPE metrics endpoint is unauthenticated plain HTTP on the control-plane host network (port 9608), and the ServiceMonitor defines no TLS/auth | High | Med | ironic-image (`5fdaa23`) can already serve the exporter over TLS (`IRONIC_PROMETHEUS_EXPORTER_TLS_SETUP`), but CBO does not set it. Raise an OCPBUGS/RFE for CBO to enable exporter TLS, add authentication (for example kube-rbac-proxy), and add matching TLS/bearer-token settings to the ServiceMonitor. Until then TC-IPE-051 is blocked; PM to accept or defer (Open Question 7). |
 | RK-12 | IPE never deletes the notification file of a deleted node, so its last `baremetal_last_payload_timestamp_seconds` stays exposed. `BaremetalStaleMetrics` then keeps firing for a deleted host until the metal3 pod restarts (and `/shared` is emptied), and the directory grows with node churn | Med | Med | Confirm with Dev and file a bug if confirmed; TC-IPE-036 measures the growth; document the workaround in OSDOCS-17339 |
 | RK-13 | The exporter binds `0.0.0.0` (`runironic-exporter`) and CBO sets no `FLASK_RUN_HOST`, so on IPv6-only or IPv6-primary clusters nothing listens on the scraped address | Med | Med | File a bug for CBO to set an IPv6-capable bind address; TC-IPE-050 records the gap |
+| RK-14 | `[sensor_data]wait_timeout` defaults to 300 s, and the upstream help says it should be less than the interval, but the OCP interval is 60 s. A BMC that never responds can hold the async batch until `wait_timeout` unless the Redfish HTTP timeout is shorter, stretching a cycle past the interval | Med | High | TC-IPE-012/018 measure cycle length with a non-responding BMC; ask Dev whether downstream should set `wait_timeout` below the interval (Open Question 11) |
 
 ---
 
@@ -500,13 +504,14 @@ Dates follow the OCP 5.1 release milestones. Adjust when the 5.1 dates are final
 
 ### Appendix B — Open Questions (resolve before M4)
 
-1. What are the exact config option names and defaults for async concurrency and per-request timeout? (from R3/R4)
-2. What is the numeric overhead budget (CPU/mem on the conductor, per-node BMC requests), the SNO footprint budget (TC-IPE-068), the hardware-vs-virtual tolerance (TC-IPE-066), and the recommended default interval for the documentation?
+1. ~~What are the exact config option names and defaults for async concurrency and per-request timeout?~~ **Resolved (R15):** `enable_async_collection` (default `false` upstream, `true` in ironic-image), `async_workers` (default 200), and `wait_timeout` (default 300 s), which bounds the async batch. There is no separate per-request option; the BMC request timeout comes from the Redfish client.
+2. What is the numeric overhead budget (CPU/mem on the conductor, per-node BMC requests), the SNO footprint budget (TC-IPE-068), the hardware-vs-virtual tolerance (TC-IPE-066), and the recommended default interval for the documentation? Architect (2026-12-07): no earlier numbers exist; the first performance runs (T7/T8) produce them, and thresholds are agreed from those results before M4.
 3. ~~Is the customization mechanism exposed through the CBO `Provisioning` CR, or only through `OS_` overrides?~~ **Resolved:** the CR exposes `sensorCollectionInterval` (min 60, default 60) and `disableDefaultPrometheusRules`. Other collection settings are not exposed through the CR.
 4. Are the hardware metrics in the default RHACM Observability allowlist, or must users add a custom allowlist?
-5. ~~Should nodes in maintenance mode be excluded from collection?~~ **Resolved by baseline behavior:** Ironic always skips maintenance nodes and has no option to include them. Confirm in T1 that the 5.1 async path keeps this.
-6. Should the OCP default and minimum `sensorCollectionInterval` stay at 60 s, or be raised to match the ≥120 s `ironic-image` guidance and the 160 s rendered default? (RK-10)
-7. Is the unauthenticated, host-network IPE endpoint acceptable for this TP release, and must it be fixed before the async collection goes GA? (RK-11)
-8. Does the 5.1 async implementation log a message that names each node on the async path? If not, what host-specific signal proves that a given host was collected asynchronously (TC-IPE-052)?
-9. Must this release also be validated on ACM/ZTP-installed clusters (for example SNOs installed through ZTP), or is IPI enough? (§11.2)
-10. Does `enable_async_collection=false` keep a supported sync path in 5.1 builds, so it can serve as a same-build sync baseline? (§6.2)
+5. ~~Should nodes in maintenance mode be excluded from collection?~~ **Resolved by baseline behavior:** Ironic always skips maintenance nodes and has no option to include them. The async path also skips maintenance nodes (R15).
+6. ~~Should the OCP default and minimum `sensorCollectionInterval` stay at 60 s, or be raised to match the ≥120 s `ironic-image` guidance and the 160 s rendered default?~~ **Resolved (architect):** keep 60 s; this is a telco feature and telco requires 60 s (RK-10).
+7. Is the unauthenticated, host-network IPE endpoint acceptable for this TP release, and must it be fixed before the async collection goes GA? (RK-11) Architect answered "yes" (2026-12-07), read as: acceptable for TP, to be fixed before GA. Pending confirmation of that reading and PM agreement to the §7 deferral.
+8. ~~Does the 5.1 async implementation log a message that names each node on the async path?~~ **Resolved (R15):** yes, `Node <node> queued for async sensor data collection` at DEBUG; async failures log `Failed to get async sensor data for node <node>`.
+9. ~~Must this release also be validated on ACM/ZTP-installed clusters, or is IPI enough?~~ **Resolved (architect):** verify in IPI; Telco tests with their hardware in their scenario (§5). PM and the Ironic lead to confirm.
+10. ~~Does `enable_async_collection=false` keep a supported sync path in 5.1 builds?~~ **Resolved (architect):** yes; an `OS_SENSOR_DATA__ENABLE_ASYNC_COLLECTION=false` override puts all collection on the sync path (§6.2).
+11. Should downstream set `[sensor_data]wait_timeout` below the 60 s interval, as the upstream help recommends? (RK-14)
