@@ -500,6 +500,7 @@ func (r *ProvisioningReconciler) provisioningInfo(ctx context.Context, provConfi
 		if err != nil {
 			return nil, fmt.Errorf("unable to get TLS profile from APIServer: %w", err)
 		}
+		spec = r.FeatureGates.ApplyTLSProfileFeatureGates(spec)
 		tlsProfileSpec = &spec
 		provisioning.LogUnsupportedTLSGroups(spec.Groups)
 	}
