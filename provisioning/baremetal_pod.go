@@ -608,8 +608,8 @@ func createContainerMetal3Httpd(images *Images, info *ProvisioningInfo) corev1.C
 			setEnvVar(&container.Env, "IRONIC_VMEDIA_TLS_12_CIPHERS", strings.Join(tls12Ciphers, ":"))
 			setEnvVar(&container.Env, "IRONIC_VMEDIA_TLS_13_CIPHERS", strings.Join(tls13Ciphers, ":"))
 		}
-		if len(setting.Groups) > 0 {
-			curves, _ := tlsGroupsToOpenSSLCurves(setting.Groups)
+		if len(info.VirtualMediaTLSGroups) > 0 {
+			curves, _ := tlsGroupsToOpenSSLCurves(info.VirtualMediaTLSGroups)
 			setEnvVar(&container.Env, "IRONIC_VMEDIA_CURVES", curves)
 		}
 	}

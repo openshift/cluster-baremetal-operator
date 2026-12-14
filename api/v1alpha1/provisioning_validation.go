@@ -30,6 +30,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	configv1 "github.com/openshift/api/config/v1"
+	"github.com/openshift/cluster-baremetal-operator/internal/tlsprofile"
 )
 
 type EnabledFeatures struct {
@@ -210,6 +211,9 @@ func (r VirtualMediaServerTLS) Validate() error {
 		default:
 			return fmt.Errorf("virtualMediaServerTLS.groups[%d] %q is not a supported TLS group", i, group)
 		}
+	}
+	if _, err := tlsprofile.EffectiveGroups(r.Groups, tlsprofile.FIPSRequired()); err != nil {
+		return fmt.Errorf("virtualMediaServerTLS.groups: %w", err)
 	}
 	return nil
 }

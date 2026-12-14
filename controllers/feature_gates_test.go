@@ -185,3 +185,17 @@ func TestApplyTLSProfileFeatureGates(t *testing.T) {
 	// The shared predefined profile must not be mutated.
 	assert.NotEmpty(t, osconfigv1.TLSProfiles[osconfigv1.TLSProfileIntermediateType].Groups)
 }
+
+func TestTLSProfileChanged(t *testing.T) {
+	initial := *osconfigv1.TLSProfiles[osconfigv1.TLSProfileIntermediateType]
+	current := initial
+	current.Groups = []osconfigv1.TLSGroup{osconfigv1.TLSGroupSecP384r1}
+
+	disabled := FeatureGates{}
+	enabled := FeatureGates{Enabled: map[osconfigv1.FeatureGateName]bool{features.FeatureGateTLSGroupPreferences: true}}
+	assert.False(t, disabled.TLSProfileChanged(initial, current))
+	assert.True(t, enabled.TLSProfileChanged(initial, current))
+
+	current.MinTLSVersion = osconfigv1.VersionTLS13
+	assert.True(t, disabled.TLSProfileChanged(initial, current))
+}
