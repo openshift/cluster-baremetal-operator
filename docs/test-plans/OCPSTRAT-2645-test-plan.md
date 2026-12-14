@@ -8,7 +8,7 @@
 
 | Field | Value |
 |---|---|
-| Identifier | `TP-OCPSTRAT-2645-v1.10` |
+| Identifier | `TP-OCPSTRAT-2645-v1.11` |
 | Feature | [OCPSTRAT-2645](https://redhat.atlassian.net/browse/OCPSTRAT-2645) — [TP] Enable IPE on OCP: asynchronous metric collection and performance |
 | Engineering epic | [METAL-1669](https://redhat.atlassian.net/browse/METAL-1669) |
 | Test plan task | [METAL-2013](https://redhat.atlassian.net/browse/METAL-2013) |
@@ -16,7 +16,7 @@
 | Component under test | `ironic-image` (Ironic conductor plus `ironic-prometheus-exporter` container), with integration through `cluster-baremetal-operator` (CBO) and Cluster Monitoring Operator (CMO) |
 | QA contact | Jad Haj Yahya |
 | Status | Draft |
-| Date | 2026-12-14 |
+| Date | 2026-12-15 |
 
 **Revision history**
 
@@ -33,6 +33,7 @@
 | v1.8 | 2026-11-26 | Architect review: OCPSTRAT-2645 is Tech Preview, not GA; baseline moved to ironic-image `5fdaa23` (#973, async collection on by default, `enable_async_collection`); sync performance baseline is a pre-#973 5.1 nightly; deprecated `Power`/`Thermal` handling removed from scope (handled as a bug); scale target and installation method clarified; in-cluster IPMI regression case added (TC-IPE-054). |
 | v1.9 | 2026-12-07 | Architect answers to the open questions: async options from upstream change 1007649 (R15); host-specific async log message; 60 s interval kept (telco requirement); same-build sync baseline via `OS_SENSOR_DATA__ENABLE_ASYNC_COLLECTION=false`; IPI-only scope with telco scenarios tested by Telco; new RK-14 (`wait_timeout` longer than the interval). |
 | v1.10 | 2026-12-14 | Q7 confirmed by the architect: the unauthenticated endpoint is acceptable for TP; the GA epic will fix it (RK-11). |
+| v1.11 | 2026-12-15 | Aligned with the CBO PR #683 review: TC-IPE-041 folded into OCP-88191; TC-IPE-044 picks hosts by Machine role; TC-IPE-046 adds a hold window; TC-IPE-049 checks the collection cadence instead of a pod restart; TC-IPE-052 automated; §6.4.1 updated. |
 
 ---
 
@@ -155,7 +156,7 @@ On OCP, CBO sets the Ironic environment, so the effective defaults differ from t
 | ID | Feature | Trace |
 |---|---|---|
 | F-18 | Enable and disable through `Provisioning.spec.prometheusExporter.enabled` (Day-1 and Day-2) | OCP-88191 |
-| F-19 | ServiceMonitor, PrometheusRule, and metrics port 9608 are created and removed | OCP-90681 |
+| F-19 | ServiceMonitor, PrometheusRule, and metrics port 9608 are created and removed | OCP-90681 (in OCP-88191) |
 | F-20 | CMO scrapes `job=metal3-state` | OCP-90682 |
 | F-21 | Default `baremetal.health` / `baremetal.monitoring` rule groups load, including `BaremetalStaleMetrics` | OCP-90683 |
 | F-22 | Out-of-the-box default configuration, and user customization through the CBO CR field `spec.prometheusExporter.sensorCollectionInterval` (validated, minimum 60 s) and `OS_<SECTION>__<OPTION>` overrides (standalone) | R1 FR |
@@ -254,18 +255,18 @@ Priority: **P1** = release-blocking, **P2** = high, **P3** = nice to have.
 | TC ID | Title | Steps (summary) | Expected result | Pri | Trace |
 |---|---|---|---|---|---|
 | TC-IPE-040 (OCP-88191) | Enable/disable through Provisioning CR | Patch `spec.prometheusExporter.enabled=true`/`false` | `metal3` pod gains/loses the `metal3-ironic-prometheus-exporter` container; `metal3-state:9608/metrics` serves data when enabled and is unreachable when disabled | P1 | F-18 |
-| TC-IPE-041 (OCP-90681) | ServiceMonitor, PrometheusRule, and port | Enable | `ServiceMonitor/metal3-ironic-prometheus-exporter`, `PrometheusRule/metal3-defaults`, and service port 9608 exist; removed on disable | P1 | F-19 |
+| TC-IPE-041 (OCP-90681, in OCP-88191) | ServiceMonitor, PrometheusRule, and port | Enable | `ServiceMonitor/metal3-ironic-prometheus-exporter`, `PrometheusRule/metal3-defaults`, and service port 9608 exist; removed on disable | P1 | F-19 |
 | TC-IPE-042 (OCP-90682) | CMO scrape | Query `up{job="metal3-state"}` in platform Prometheus | `1`; a `baremetal_last_payload_timestamp_seconds` series (matched by `node_name`) exists for every deployed (provisioned or externally provisioned) BMH with a Redfish/iDRAC BMC address | P1 | F-20 |
-| TC-IPE-043 (OCP-90683) | Default rule groups | List rules in Prometheus | `baremetal.health` and `baremetal.monitoring` groups loaded, including `BaremetalStaleMetrics` | P1 | F-21 |
-| TC-IPE-044 (OCP-91038) | Stale-metrics alert in-cluster | Prerequisite: at least one worker BMH (`provisioned`); SNO and compact clusters have none, so the hardware run uses the 3+1 topology (§11.1). Pick a provisioned Redfish worker BMH. Stop its collection by setting the `baremetalhost.metal3.io/detached` annotation (Ironic node removed; host keeps running). Wait up to 20 min. Remove the annotation. | `BaremetalStaleMetrics` fires for that host's `node_name` only (no newly firing alert for attached hosts); after re-attach the host returns to `OK`/`provisioned` and the alert resolves within 10 min | P1 | F-21, F-2 |
+| TC-IPE-043 (OCP-90683) | Default rule groups | List rules in Prometheus | `baremetal.health` and `baremetal.monitoring` groups loaded, including `BaremetalStaleMetrics` (`> 300`, for 5m, as loaded in Prometheus) | P1 | F-21 |
+| TC-IPE-044 (OCP-91038) | Stale-metrics alert in-cluster | Prerequisite: at least one worker BMH (`provisioned`); SNO and compact clusters have none, so the hardware run uses the 3+1 topology (§11.1). Pick a provisioned Redfish BMH whose Machine has the worker role (a control-plane host replaced through the Machine API is also `provisioned`). Stop its collection by setting the `baremetalhost.metal3.io/detached` annotation (Ironic node removed; host keeps running). Wait up to 20 min. Remove the annotation. | `BaremetalStaleMetrics` fires for that host's `node_name` only (no newly firing alert for attached hosts); after re-attach the host returns to `OK`/`provisioned` and the alert resolves within 10 min | P1 | F-21, F-2 |
 | TC-IPE-045 | Day-1 enablement | Install with exporter enabled through install-time manifests | Metrics available after install with no manual steps | P1 | F-18 |
-| TC-IPE-046 (in OCP-88191) | Day-2 enablement does not disrupt BMHs | Record each BMH's provisioning state, operationalStatus, and `operationHistory.inspect.start`; enable on the running cluster | Every BMH returns to its recorded state and status within 10 min of the metal3 rollout; `inspect.start` unchanged (no re-inspection) | P1 | F-18 |
+| TC-IPE-046 (in OCP-88191) | Day-2 enablement does not disrupt BMHs | Record each BMH's provisioning state, operationalStatus, and `operationHistory.inspect.start`; enable on the running cluster | Within 15 min of the metal3 rollout, every BMH is back at its recorded state and status and stays there for 3 continuous minutes, so the check covers BMO re-registering hosts with the new Ironic; `inspect.start` unchanged (no re-inspection) | P1 | F-18 |
 | TC-IPE-047 | Upgrade 5.0 → 5.1 with exporter enabled | Upgrade the cluster | Exporter stays enabled; async collection active. `/shared` is an emptyDir and the metal3 deployment uses `Recreate`, so series pause during the rollout and must resume within 2 intervals plus one scrape. Any label difference between 5.0 and 5.1 must match the documented one-time change from METAL-1657; label stability within 5.1 is checked across a metal3 pod restart with §6.2 | P1 | F-24 |
 | TC-IPE-048 | RHACM hub federation | Managed cluster with Observability addon; add the IPE metrics to the allowlist (default or custom, as documented) | Hardware metrics can be queried in hub Grafana/Thanos with the `cluster` label; dashboards render | P1 | F-23 |
-| TC-IPE-049 (OCP-91036) | Customization of the interval | 1) Read `spec.prometheusExporter.sensorCollectionInterval`. 2) Patch it to `59`. 3) Patch it to `120` (or `180` if already 120). 4) Delete the metal3 pod. | 1) `OS_SENSOR_DATA__INTERVAL` in `metal3-ironic` equals the spec value (60 if unset). 2) API rejects the patch (minimum 60); spec unchanged. 3) metal3 pod rolls out; env equals the new value. 4) Value persists after the pod restart; `baremetal` ClusterOperator Available | P2 | F-22, F-4 |
+| TC-IPE-049 (OCP-91036) | Customization of the interval | 1) Read `spec.prometheusExporter.sensorCollectionInterval`. 2) Patch it to `59`. 3) Patch it to `120` (or `180` if already 120). 4) Watch the `Completed sending sensor data` lines in the new pod's conductor log. | 1) `OS_SENSOR_DATA__INTERVAL` in `metal3-ironic` equals the spec value (60 if unset). 2) API rejects the patch (minimum 60); spec unchanged. 3) metal3 pod rolls out; env equals the new value. 4) Three consecutive cycles complete, each the new interval apart (-10 s/+30 s); both values are outside that band around the 160 s in `ironic.conf.j2`, so this shows the CR value, not the file, sets the cadence. `baremetal` ClusterOperator Available | P2 | F-22, F-4 |
 | TC-IPE-050 | TLS / FIPS / IP families | Run TC-IPE-040..043 on FIPS-enabled, IPv6-only, and dual-stack clusters | All pass on FIPS and IPv4-primary dual-stack. **Known gap:** on IPv6-only and IPv6-primary clusters, expect `up{job="metal3-state"}` = 0, because `runironic-exporter` binds `0.0.0.0`, CBO sets no `FLASK_RUN_HOST`, and the pod uses `hostNetwork` (RK-13) | P2 | F-24 |
 | TC-IPE-051 | Exporter security | Inspect the ServiceMonitor endpoint and reach 9608 from a non-monitoring pod and from the node network | Scrape uses CMO-managed TLS/auth; the endpoint does not serve unauthenticated clients; no BMC credentials in metrics or logs. **Known gap:** the ServiceMonitor currently has no TLS/auth and the metal3 pod uses `hostNetwork`, so 9608 serves plain HTTP on the node IP. This case is expected to fail until RK-11 is resolved. | P1 | F-19 |
-| TC-IPE-052 (OCP-90726) | In-cluster BMC sensor collection | Prerequisite: at least one deployed BMH with a Redfish/iDRAC BMC address. Skip otherwise; TP sign-off requires a run that meets it. With IPE enabled: check `SEND_SENSOR_DATA` and `send_sensor_data` in `metal3-ironic`; record each deployed Redfish/iDRAC host's `baremetal_last_payload_timestamp_seconds` from `/metrics` (if present); read the conductor logs; wait up to 2 intervals and read `/metrics` again | `SEND_SENSOR_DATA=true`; during the observation window the conductor logs show `Node <node> queued for async sensor data collection` for the tested host (logged at DEBUG, which is the default level; R15). An aggregate async node count is not enough, because it does not identify the host. None of the Ironic sensor errors appear for the tested host: `Failed to get sensor data`, `Failed to get async sensor data`, `could not get sensor data`, `could not parse sensor data`. A summary that reports only sync nodes does not pass, because the synchronous collector also logs `Completed sending sensor data` and can produce fresh Redfish metrics. For at least one deployed Redfish/iDRAC host (the tested host), a single notification file `/shared/ironic_prometheus_exporter/<node_name>-hardware.redfish.metrics` (or `-hardware.idrac.metrics`) was written during the observation window and contains both a `baremetal_last_payload_timestamp_seconds` newer than the recorded value (or new) and at least one Redfish sensor metric (`baremetal_temperature_status`, `baremetal_power_status`, `baremetal_fan_status`, `baremetal_drive_status`, or `baremetal_temp_<context>_celsius`). A fresh timestamp from one file combined with sensor metrics from another file for the same `node_name` (for example a file left over from before a driver change) does not pass. None of the following pass on their own: a fresh timestamp without sensor metrics (IPE writes the timestamp even when the parser finds no sensors), a timestamp from an IPMI or other non-Redfish host, a queued attempt, or a retained, unchanged series (IPE keeps serving files from earlier notifications). `ironic_*` process timings alone do not pass either | P1 | F-1, F-17 |
+| TC-IPE-052 (OCP-90726) | In-cluster BMC sensor collection | Prerequisite: at least one deployed BMH with a Redfish/iDRAC BMC address. Skip otherwise; TP sign-off requires a run that meets it. With IPE enabled: check `SEND_SENSOR_DATA` and `send_sensor_data` in `metal3-ironic`; record each deployed Redfish/iDRAC host's `baremetal_last_payload_timestamp_seconds` from its IPE notification files (if present); read the conductor logs; wait up to 2 intervals plus 1 min and read the files again | `SEND_SENSOR_DATA=true`; during the observation window the conductor logs show `Node <node> queued for async sensor data collection` for the tested host (logged at DEBUG, which is the default level; R15). An aggregate async node count is not enough, because it does not identify the host. None of the Ironic sensor errors appear for the tested host: `Failed to get sensor data`, `Failed to get async sensor data`, `could not get sensor data`, `could not parse sensor data`. A summary that reports only sync nodes does not pass, because the synchronous collector also logs `Completed sending sensor data` and can produce fresh Redfish metrics. For at least one deployed Redfish/iDRAC host (the tested host), a single notification file `/shared/ironic_prometheus_exporter/<node_name>-hardware.redfish.metrics` (or `-hardware.idrac.metrics`) was written during the observation window and contains both a `baremetal_last_payload_timestamp_seconds` newer than the recorded value (or new) and at least one Redfish sensor metric (`baremetal_temperature_status`, `baremetal_power_status`, `baremetal_fan_status`, `baremetal_drive_status`, or `baremetal_temp_<context>_celsius`). A fresh timestamp from one file combined with sensor metrics from another file for the same `node_name` (for example a file left over from before a driver change) does not pass. None of the following pass on their own: a fresh timestamp without sensor metrics (IPE writes the timestamp even when the parser finds no sensors), a timestamp from an IPMI or other non-Redfish host, a queued attempt, or a retained, unchanged series (IPE keeps serving files from earlier notifications). `ironic_*` process timings alone do not pass either | P1 | F-1, F-17 |
 | TC-IPE-053 (OCP-91037) | Disable default rules only | Patch `disableDefaultPrometheusRules=true`, then `false` | `true`: `PrometheusRule/metal3-defaults` deleted and its groups unloaded from CMO Prometheus; ServiceMonitor and port 9608 remain; `up{job="metal3-state"}` stays `1`; metal3 pod not restarted. `false`: rule recreated and groups reloaded | P2 | F-25 |
 | TC-IPE-054 | IPMI BMH regression | Cluster with at least one deployed IPMI BMH (and a Redfish BMH where available); enable IPE; observe 3 intervals | The IPMI BMH keeps its provisioning state and operationalStatus; no sensor-collection errors or async-path errors for the IPMI node in the conductor logs; its metrics (if any) keep the pre-async behavior; Redfish hosts are unaffected | P2 | F-1, F-24 |
 
@@ -287,7 +288,7 @@ Run each scenario with the sync baseline (§6.2) and the 5.1 async image. **Time
 
 ### 6.4 Automation strategy
 
-- **Ginkgo e2e** (CBO repo `tests-extension/openshift/test/e2e/ironic_prometheus_exporter.go`): TC-IPE-040…047 and 049–054. CBO PR #683 covers 041–043. See §6.4.1 for per-case status.
+- **Ginkgo e2e** (CBO repo `tests-extension/openshift/test/e2e/ironic_prometheus_exporter.go`): TC-IPE-040…047 and 049–054. CBO PR #683 covers 040–044, 046, 049, 052, and 053. See §6.4.1 for per-case status.
 - **Component suite** (podman + sushy-tools, scripted in bash/pytest): TC-IPE-001…024, 035, and 036, running pre-merge on fork PRs. TC-IPE-030, 033, and 034 run on hardware.
 - **Perf harness:** sushy-tools emulator farm, a latency/fault proxy, and Prometheus scraping the conductor host (node-exporter) and the exporter. Results stored per run for baseline comparison.
 - **Manual:** hardware value comparison (TC-IPE-030), RHACM dashboards (TC-IPE-048), soak review.
@@ -295,20 +296,22 @@ Run each scenario with the sync baseline (§6.2) and the 5.1 async image. **Time
 
 #### 6.4.1 E2E automation status
 
+OTE runs each spec on its own, so the `[Serial]` container's `BeforeAll` and `AfterAll` run once per spec. They enable the exporter only if it was off and restore it afterwards; on a cluster installed with the exporter on, they change nothing.
+
 | TC | Ginkgo spec | Status | Notes |
 |---|---|---|---|
-| TC-IPE-040 | OCP-88191 | Automated | Checks the exporter container in the pod spec on enable and disable. Assumes the exporter starts disabled; on a Day-1-enabled cluster the enable step changes nothing and the pod-recreate wait times out (follow-up in #683) |
-| TC-IPE-041 | OCP-90681 | Automated | Removal is asserted in the ordered container's `AfterAll` |
-| TC-IPE-042 | OCP-90682 | Automated | Per-host check covers deployed Redfish/iDRAC BMHs; skipped when none exist. The spec's scheme match misses `ilo5-redfish`/`ilo5-virtualmedia` (§2.3.1 definition; follow-up in #683) |
+| TC-IPE-040 | OCP-88191 | Automated | Checks the exporter container in the pod spec on enable and disable. On a cluster installed with the exporter on, the spec disables it first, tests the enable path, and restores it |
+| TC-IPE-041 | OCP-88191 | Automated | Asserted in the enable and disable steps of OCP-88191. The separate OCP-90681 spec was removed because the container's `BeforeAll` already guaranteed what it checked; Polarion OCP-90681 stays, covered by OCP-88191 |
+| TC-IPE-042 | OCP-90682 | Automated | Per-host check covers deployed Redfish/iDRAC BMHs; skipped when none exist. Hosts are matched with the §2.3.1 scheme list |
 | TC-IPE-043 | OCP-90683 | Automated | |
-| TC-IPE-044 | OCP-91038 | Automated | `Longduration`, `[Disruptive]`; detaches workers only, never the control plane; last spec in the ordered container |
+| TC-IPE-044 | OCP-91038 | Automated | `Longduration`, `[Disruptive]`; detaches only hosts whose Machine has the worker role |
 | TC-IPE-045 | — | Not automated | Needs an install-time Prow job with the exporter enabled (METAL-1670) |
-| TC-IPE-046 | OCP-88191 | Automated | Folded into the Day-2 enable step |
+| TC-IPE-046 | OCP-88191 | Automated | Folded into the Day-2 enable step, with the 3-minute hold window |
 | TC-IPE-047 | — | Not automated | Needs pre-upgrade/post-upgrade hooks in an upgrade job (METAL-1670) |
-| TC-IPE-049 | OCP-91036 | Automated | Interval only (the CR exposes no other collection setting) |
+| TC-IPE-049 | OCP-91036 | Automated | Interval only (the CR exposes no other collection setting); the cadence is read from conductor log timestamps |
 | TC-IPE-050 | existing specs | CI config | Run 040–043 in FIPS, IPv6, and dual-stack lanes (METAL-1670) |
 | TC-IPE-051 | — | Blocked | Expected to fail until RK-11 is decided; automate once the target behavior is agreed |
-| TC-IPE-052 | OCP-90726 | Partially automated | The spec checks that the series is present. Not yet implemented (follow-up in #683): skip unless a deployed Redfish/iDRAC BMH exists (it currently skips only when no BMH is deployed), require one fresh notification file for a Redfish host that holds both an advancing timestamp and a sensor metric, and require async-path evidence that names the tested host (it also accepts a sync-only summary), and check for the `could not parse sensor data` and `Failed to get async sensor data` errors |
+| TC-IPE-052 | OCP-90726 | Automated | Implements the §6.3.4 expected result. Skipped without a deployed Redfish/iDRAC BMH, so TP sign-off needs a lane that has one |
 | TC-IPE-053 | OCP-91037 | Automated | |
 | TC-IPE-054 | — | Not automated | Needs a CI lane with an IPMI (vbmc) BMH |
 
@@ -346,7 +349,7 @@ Run each scenario with the sync baseline (§6.2) and the 5.1 async image. **Time
 
 ## 9. Test Deliverables
 
-- This test plan (`TP-OCPSTRAT-2645-v1.10`)
+- This test plan (`TP-OCPSTRAT-2645-v1.11`)
 - Test case specifications in Polarion (linked to METAL-1671 / METAL-2013)
 - Automated test code: Ginkgo e2e PRs, the component test suite, and the perf harness scripts
 - Prow periodic job configuration (METAL-1670)
