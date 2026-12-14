@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -41,6 +42,11 @@ func (fg FeatureGates) ApplyTLSProfileFeatureGates(profile osconfigv1.TLSProfile
 		profile.Groups = nil
 	}
 	return profile
+}
+
+// TLSProfileChanged reports whether a change to the cluster profile requires reloading the serving configuration.
+func (fg FeatureGates) TLSProfileChanged(old, current osconfigv1.TLSProfileSpec) bool {
+	return !reflect.DeepEqual(fg.ApplyTLSProfileFeatureGates(old), fg.ApplyTLSProfileFeatureGates(current))
 }
 
 // ReadFeatureGates reads the cluster FeatureGate CR and returns the feature gates

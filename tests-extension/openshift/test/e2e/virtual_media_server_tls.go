@@ -10,6 +10,7 @@ import (
 
 	g "github.com/onsi/ginkgo/v2"
 	o "github.com/onsi/gomega"
+	exutil "github.com/openshift/origin/test/extended/util"
 	compat_otp "github.com/openshift/origin/test/extended/util/compat_otp"
 	e2e "k8s.io/kubernetes/test/e2e/framework"
 )
@@ -55,7 +56,16 @@ var _ = g.Describe("[OTP][sig-baremetal] IPI BareMetal", func() {
 			o.Expect(env[vmediaTLS13Env]).To(o.Equal(strings.Join(tls13, ":")))
 		}
 		if len(spec.Groups) > 0 {
-			o.Expect(env[vmediaCurvesEnv]).To(o.Equal(strings.Join(spec.Groups, ":")))
+			fips, err := exutil.IsFIPS(oc.AdminKubeClient().CoreV1())
+			o.Expect(err).NotTo(o.HaveOccurred())
+			var expected []string
+			for _, group := range spec.Groups {
+				if !fips || group == "secp256r1" || group == "secp384r1" || group == "secp521r1" {
+					expected = append(expected, group)
+				}
+			}
+			o.Expect(expected).NotTo(o.BeEmpty(), "virtualMediaServerTLS.groups must contain a usable group")
+			o.Expect(env[vmediaCurvesEnv]).To(o.Equal(strings.Join(expected, ":")))
 		}
 	})
 

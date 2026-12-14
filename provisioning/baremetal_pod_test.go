@@ -674,7 +674,10 @@ func TestCreateContainerMetal3HttpdVirtualMediaTLSVersion(t *testing.T) {
 				},
 			},
 		},
-		TLSProfileSpec: &osconfigv1.TLSProfileSpec{MinTLSVersion: osconfigv1.VersionTLS13},
+		TLSProfileSpec: &osconfigv1.TLSProfileSpec{
+			MinTLSVersion: osconfigv1.VersionTLS13,
+			Groups:        []osconfigv1.TLSGroup{osconfigv1.TLSGroupSecP256r1},
+		},
 	}
 
 	container := createContainerMetal3Httpd(&Images{}, info)
@@ -685,6 +688,7 @@ func TestCreateContainerMetal3HttpdVirtualMediaTLSVersion(t *testing.T) {
 
 	assert.Equal(t, "-ALL +TLSv1.3", env["IRONIC_SSL_PROTOCOL"])
 	assert.Equal(t, "-ALL +TLSv1.1 +TLSv1.2 +TLSv1.3", env["IRONIC_VMEDIA_SSL_PROTOCOL"])
+	assert.Equal(t, "secp256r1", env["IRONIC_VMEDIA_CURVES"])
 }
 
 func TestCreateContainerMetal3HttpdVirtualMediaTLSCiphers(t *testing.T) {
@@ -719,17 +723,18 @@ func TestCreateContainerMetal3HttpdVirtualMediaTLSGroups(t *testing.T) {
 			Spec: metal3iov1alpha1.ProvisioningSpec{
 				VirtualMediaServerTLS: &metal3iov1alpha1.VirtualMediaServerTLS{
 					MinTLSVersion: "VersionTLS12",
-					Groups:        []osconfigv1.TLSGroup{osconfigv1.TLSGroupSecP384r1},
+					Groups:        []osconfigv1.TLSGroup{osconfigv1.TLSGroupX25519, osconfigv1.TLSGroupSecP384r1},
 				},
 			},
 		},
 		TLSProfileSpec: &osconfigv1.TLSProfileSpec{
 			MinTLSVersion: osconfigv1.VersionTLS12,
 			Groups: []osconfigv1.TLSGroup{
-				osconfigv1.TLSGroupX25519,
 				osconfigv1.TLSGroupSecP256r1,
+				osconfigv1.TLSGroupSecP521r1,
 			},
 		},
+		VirtualMediaTLSGroups: []osconfigv1.TLSGroup{osconfigv1.TLSGroupSecP384r1},
 	}
 
 	container := createContainerMetal3Httpd(&Images{}, info)
@@ -738,8 +743,12 @@ func TestCreateContainerMetal3HttpdVirtualMediaTLSGroups(t *testing.T) {
 		env[variable.Name] = variable.Value
 	}
 
-	assert.Equal(t, "X25519:secp256r1", env["IRONIC_TLS_CURVES"])
+	assert.Equal(t, "secp256r1:secp521r1", env["IRONIC_TLS_CURVES"])
 	assert.Equal(t, "secp384r1", env["IRONIC_VMEDIA_CURVES"])
+
+	info.TLSProfileSpec = nil
+	container = createContainerMetal3Httpd(&Images{}, info)
+	assert.Contains(t, container.Env, corev1.EnvVar{Name: "IRONIC_VMEDIA_CURVES", Value: "secp384r1"})
 }
 
 func TestProxyAndCAInjection(t *testing.T) {

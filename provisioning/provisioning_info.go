@@ -45,7 +45,10 @@ type ProvisioningInfo struct {
 	// TLSProfileSpec is the cluster-wide TLS security profile to enforce on
 	// managed components (Ironic, BMO). When nil, no TLS profile env vars or
 	// args are injected and components use their defaults.
-	TLSProfileSpec          *configv1.TLSProfileSpec
+	TLSProfileSpec *configv1.TLSProfileSpec
+	// VirtualMediaTLSGroups holds the validated virtual-media override.
+	// An omitted list inherits the cluster or image settings.
+	VirtualMediaTLSGroups   []configv1.TLSGroup
 	NetworkStack            NetworkStackType
 	MasterMacAddresses      []string
 	SSHKey                  string
