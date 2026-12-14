@@ -8,7 +8,7 @@
 
 | Field | Value |
 |---|---|
-| Identifier | `TP-OCPSTRAT-2645-v1.9` |
+| Identifier | `TP-OCPSTRAT-2645-v1.10` |
 | Feature | [OCPSTRAT-2645](https://redhat.atlassian.net/browse/OCPSTRAT-2645) — [TP] Enable IPE on OCP: asynchronous metric collection and performance |
 | Engineering epic | [METAL-1669](https://redhat.atlassian.net/browse/METAL-1669) |
 | Test plan task | [METAL-2013](https://redhat.atlassian.net/browse/METAL-2013) |
@@ -16,7 +16,7 @@
 | Component under test | `ironic-image` (Ironic conductor plus `ironic-prometheus-exporter` container), with integration through `cluster-baremetal-operator` (CBO) and Cluster Monitoring Operator (CMO) |
 | QA contact | Jad Haj Yahya |
 | Status | Draft |
-| Date | 2026-12-07 |
+| Date | 2026-12-14 |
 
 **Revision history**
 
@@ -32,6 +32,7 @@
 | v1.7 | 2026-11-11 | Review fixes: TC-IPE-011 places the slow nodes at the front of the collector's queue and uses each slow node's actual completion time; TC-IPE-036 requires every replacement node to produce a notification before it is deleted. |
 | v1.8 | 2026-11-26 | Architect review: OCPSTRAT-2645 is Tech Preview, not GA; baseline moved to ironic-image `5fdaa23` (#973, async collection on by default, `enable_async_collection`); sync performance baseline is a pre-#973 5.1 nightly; deprecated `Power`/`Thermal` handling removed from scope (handled as a bug); scale target and installation method clarified; in-cluster IPMI regression case added (TC-IPE-054). |
 | v1.9 | 2026-12-07 | Architect answers to the open questions: async options from upstream change 1007649 (R15); host-specific async log message; 60 s interval kept (telco requirement); same-build sync baseline via `OS_SENSOR_DATA__ENABLE_ASYNC_COLLECTION=false`; IPI-only scope with telco scenarios tested by Telco; new RK-14 (`wait_timeout` longer than the interval). |
+| v1.10 | 2026-12-14 | Q7 confirmed by the architect: the unauthenticated endpoint is acceptable for TP; the GA epic will fix it (RK-11). |
 
 ---
 
@@ -345,7 +346,7 @@ Run each scenario with the sync baseline (§6.2) and the 5.1 async image. **Time
 
 ## 9. Test Deliverables
 
-- This test plan (`TP-OCPSTRAT-2645-v1.9`)
+- This test plan (`TP-OCPSTRAT-2645-v1.10`)
 - Test case specifications in Polarion (linked to METAL-1671 / METAL-2013)
 - Automated test code: Ginkgo e2e PRs, the component test suite, and the perf harness scripts
 - Prow periodic job configuration (METAL-1670)
@@ -462,7 +463,7 @@ Dates follow the OCP 5.1 release milestones. Adjust when the 5.1 dates are final
 | RK-8 | RHACM federation might be in 5.1 scope or might only be regression from OCPSTRAT-3074 | — | Med | Treated as P1 regression (TC-IPE-048); PM to confirm |
 | RK-9 | Eventlet-to-threading/asyncio changes in Ironic interact with gunicorn/IPE | Low | Med | Covered by component soak (TC-IPE-065) |
 | RK-10 | CBO sets `sensorCollectionInterval` to 60 s (default and minimum), while the `ironic-image` guidance says the interval must not go below 120 s. **Decision (architect, 2026-12-07): keep 60 s, a telco requirement.** The remaining risk is higher BMC load and cycle overlap than the 160 s rendered default assumes. | Med | High | Run TC-IPE-018/060/064 at 60 s. Docs (OSDOCS-17339) must state the 60 s OCP default. |
-| RK-11 | The IPE metrics endpoint is unauthenticated plain HTTP on the control-plane host network (port 9608), and the ServiceMonitor defines no TLS/auth | High | Med | ironic-image (`5fdaa23`) can already serve the exporter over TLS (`IRONIC_PROMETHEUS_EXPORTER_TLS_SETUP`), but CBO does not set it. Raise an OCPBUGS/RFE for CBO to enable exporter TLS, add authentication (for example kube-rbac-proxy), and add matching TLS/bearer-token settings to the ServiceMonitor. Until then TC-IPE-051 is blocked; PM to accept or defer (Open Question 7). |
+| RK-11 | The IPE metrics endpoint is unauthenticated plain HTTP on the control-plane host network (port 9608), and the ServiceMonitor defines no TLS/auth | High | Med | ironic-image (`5fdaa23`) can already serve the exporter over TLS (`IRONIC_PROMETHEUS_EXPORTER_TLS_SETUP`), but CBO does not set it. Raise an OCPBUGS/RFE for CBO to enable exporter TLS, add authentication (for example kube-rbac-proxy), and add matching TLS/bearer-token settings to the ServiceMonitor. Architect decision (Open Question 7): acceptable for TP; the GA epic will fix it, either by moving IPE into Ironic or by adding authentication. Until then TC-IPE-051 is a deferred P1, pending PM agreement under §7. |
 | RK-12 | IPE never deletes the notification file of a deleted node, so its last `baremetal_last_payload_timestamp_seconds` stays exposed. `BaremetalStaleMetrics` then keeps firing for a deleted host until the metal3 pod restarts (and `/shared` is emptied), and the directory grows with node churn | Med | Med | Confirm with Dev and file a bug if confirmed; TC-IPE-036 measures the growth; document the workaround in OSDOCS-17339 |
 | RK-13 | The exporter binds `0.0.0.0` (`runironic-exporter`) and CBO sets no `FLASK_RUN_HOST`, so on IPv6-only or IPv6-primary clusters nothing listens on the scraped address | Med | Med | File a bug for CBO to set an IPv6-capable bind address; TC-IPE-050 records the gap |
 | RK-14 | `[sensor_data]wait_timeout` defaults to 300 s, and the upstream help says it should be less than the interval, but the OCP interval is 60 s. A BMC that never responds can hold the async batch until `wait_timeout` unless the Redfish HTTP timeout is shorter, stretching a cycle past the interval | Med | High | TC-IPE-012/018 measure cycle length with a non-responding BMC; ask Dev whether downstream should set `wait_timeout` below the interval (Open Question 11) |
@@ -510,7 +511,7 @@ Dates follow the OCP 5.1 release milestones. Adjust when the 5.1 dates are final
 4. Are the hardware metrics in the default RHACM Observability allowlist, or must users add a custom allowlist?
 5. ~~Should nodes in maintenance mode be excluded from collection?~~ **Resolved by baseline behavior:** Ironic always skips maintenance nodes and has no option to include them. The async path also skips maintenance nodes (R15).
 6. ~~Should the OCP default and minimum `sensorCollectionInterval` stay at 60 s, or be raised to match the ≥120 s `ironic-image` guidance and the 160 s rendered default?~~ **Resolved (architect):** keep 60 s; this is a telco feature and telco requires 60 s (RK-10).
-7. Is the unauthenticated, host-network IPE endpoint acceptable for this TP release, and must it be fixed before the async collection goes GA? (RK-11) Architect answered "yes" (2026-12-07), read as: acceptable for TP, to be fixed before GA. Pending confirmation of that reading and PM agreement to the §7 deferral.
+7. ~~Is the unauthenticated, host-network IPE endpoint acceptable for this TP release, and must it be fixed before the async collection goes GA?~~ **Resolved (architect, 2026-12-07):** acceptable for TP; the GA epic will fix it, either by moving IPE into Ironic or by adding authentication (RK-11). TC-IPE-051 is a deferred P1 for TP, pending PM agreement under §7.
 8. ~~Does the 5.1 async implementation log a message that names each node on the async path?~~ **Resolved (R15):** yes, `Node <node> queued for async sensor data collection` at DEBUG; async failures log `Failed to get async sensor data for node <node>`.
 9. ~~Must this release also be validated on ACM/ZTP-installed clusters, or is IPI enough?~~ **Resolved (architect):** verify in IPI; Telco tests with their hardware in their scenario (§5). PM and the Ironic lead to confirm.
 10. ~~Does `enable_async_collection=false` keep a supported sync path in 5.1 builds?~~ **Resolved (architect):** yes; an `OS_SENSOR_DATA__ENABLE_ASYNC_COLLECTION=false` override puts all collection on the sync path (§6.2).
