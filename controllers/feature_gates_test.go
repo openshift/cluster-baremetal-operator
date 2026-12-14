@@ -8,6 +8,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	osconfigv1 "github.com/openshift/api/config/v1"
+	"github.com/openshift/api/features"
 	fakeconfigclientset "github.com/openshift/client-go/config/clientset/versioned/fake"
 )
 
@@ -143,4 +144,44 @@ func TestCustomNoUpgradeFeatureGatesEquality(t *testing.T) {
 
 	// In case both CustomNoUpgrade values are nil, assert equality.
 	assert.True(t, featureGatesEqual(FeatureGates{}, FeatureGates{}))
+}
+
+func TestApplyTLSProfileFeatureGates(t *testing.T) {
+	profile := *osconfigv1.TLSProfiles[osconfigv1.TLSProfileIntermediateType]
+	assert.NotEmpty(t, profile.Groups, "test requires a profile with groups")
+
+	testCases := []struct {
+		name           string
+		enabled        map[osconfigv1.FeatureGateName]bool
+		expectedGroups []osconfigv1.TLSGroup
+	}{
+		{
+			name:           "gate enabled keeps groups",
+			enabled:        map[osconfigv1.FeatureGateName]bool{features.FeatureGateTLSGroupPreferences: true},
+			expectedGroups: profile.Groups,
+		},
+		{
+			name:    "gate disabled drops groups",
+			enabled: map[osconfigv1.FeatureGateName]bool{features.FeatureGateTLSGroupPreferences: false},
+		},
+		{
+			name:    "gate absent drops groups",
+			enabled: map[osconfigv1.FeatureGateName]bool{},
+		},
+		{
+			name: "nil gate map drops groups",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := FeatureGates{Enabled: tc.enabled}.ApplyTLSProfileFeatureGates(profile)
+			assert.Equal(t, tc.expectedGroups, result.Groups)
+			assert.Equal(t, profile.MinTLSVersion, result.MinTLSVersion)
+			assert.Equal(t, profile.Ciphers, result.Ciphers)
+		})
+	}
+
+	// The shared predefined profile must not be mutated.
+	assert.NotEmpty(t, osconfigv1.TLSProfiles[osconfigv1.TLSProfileIntermediateType].Groups)
 }

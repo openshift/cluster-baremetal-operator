@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	osconfigv1 "github.com/openshift/api/config/v1"
+	"github.com/openshift/api/features"
 	osclientset "github.com/openshift/client-go/config/clientset/versioned"
 )
 
@@ -29,6 +30,17 @@ type FeatureGates struct {
 	Enabled         map[osconfigv1.FeatureGateName]bool
 	FeatureSet      osconfigv1.FeatureSet
 	customNoUpgrade *osconfigv1.CustomFeatureGates
+}
+
+// ApplyTLSProfileFeatureGates returns a copy of the cluster TLS profile with
+// fields removed when their feature gate is not enabled. Use it on profiles
+// propagated to operands or used by CBO's own servers; do not use it to seed
+// the TLS profile watcher, which must compare against the unmodified profile.
+func (fg FeatureGates) ApplyTLSProfileFeatureGates(profile osconfigv1.TLSProfileSpec) osconfigv1.TLSProfileSpec {
+	if !fg.Enabled[features.FeatureGateTLSGroupPreferences] {
+		profile.Groups = nil
+	}
+	return profile
 }
 
 // ReadFeatureGates reads the cluster FeatureGate CR and returns the feature gates
