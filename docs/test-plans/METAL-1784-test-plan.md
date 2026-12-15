@@ -5,47 +5,59 @@
 | Document identifier | CBO-LTP-METAL-1784 |
 | Standard | IEEE 829-2008, Level Test Plan |
 | Test level | System test of Bare Metal Operator inspection on OpenShift |
-| Version | 1.1 |
+| Version | 1.2 |
 | Date | 2026-12-15 |
 | Epic | [METAL-1784](https://redhat.atlassian.net/browse/METAL-1784) |
+| Tracking ticket | [METAL-2015](https://redhat.atlassian.net/browse/METAL-2015) |
 | Parent feature | [OCPSTRAT-3566](https://redhat.atlassian.net/browse/OCPSTRAT-3566) |
-| Target release | openshift-5.2 on `main`; feature acceptance remains openshift-5.1 |
+| Target release | openshift-5.1 |
+
+This plan is the [METAL-2015](https://redhat.atlassian.net/browse/METAL-2015) test plan. Steeve Goveas wrote that plan, and it is under review in [cluster-baremetal-operator#692](https://github.com/openshift/cluster-baremetal-operator/pull/692) at `test-plans/5.1/fast-OOB-inspection.md`. This file keeps those requirement and case identifiers. It uses the same level-test-plan sections and the same `docs/test-plans/` location as [METAL-1947](METAL-1947-test-plan.md). METAL-2015 section 18 already names `docs/test-plans/` as the place to store the plan. Pull request 692 stays the review of the METAL-2015 plan.
+
+The case identifiers below are the METAL-2015 identifiers (`TC-FUNC-*`, `TC-DEPLOY-*`, `TC-INTEROP-*`, `TC-NFR-*`, `TC-OPS-*`, `TC-NEG-*`, `TC-REG-*`). Polarion ids are recorded on the automated tests after those work items exist, the same way METAL-1947 records its Polarion ids.
 
 ## 1. Introduction
 
 ### 1.1 Scope
 
-Fast out-of-band inspection adds `spec.inspectionMode: fast` to a `BareMetalHost`. Ironic reads inventory through the host's Redfish BMC without booting the Ironic Python Agent inspection ramdisk. The resulting inventory is stored in the host's status and in a `HardwareData` object with the same name as the host.
+Fast out-of-band inspection adds `spec.inspectionMode: fast` on a `BareMetalHost`. Ironic collects inventory through the host's Redfish BMC and does not boot the Ironic Python Agent inspection ramdisk. The inventory is stored on the host status and in a `HardwareData` object with the same name as the host. When `inspectionMode` is unset, agent inspection remains the default.
 
-This plan validates:
+In scope, from METAL-2015:
 
-- API acceptance of fast mode for Redfish, iDRAC, and iLO5 drivers and rejection of invalid or contradictory configurations.
-- Initial fast inspection on an unconsumed host.
-- CPU, memory, network, storage, system-vendor, and optional firmware data returned through vendor-neutral Redfish resources.
-- Evidence that the inspection ramdisk did not run: inspection leaves the hostname and every NIC IP empty.
-- Re-inspection after deleting `HardwareData` and adding an empty `inspect.metal3.io` annotation.
-- Compatibility on a Dell host using `idrac-virtualmedia` or `idrac-redfish`, and an HPE host using `redfish-virtualmedia`, `ilo5-virtualmedia`, or `ilo5-redfish`.
-- Continued readability of `HardwareData` produced for an already-provisioned host by the existing agent-inspection path.
+- Fast inspection through the Redfish API for a `BareMetalHost`.
+- Hardware inventory collection without booting a payload on the target machine.
+- The one-minute goal when BMC responses are nominal, with exceptions recorded when they are not.
+- Inventory fields that agent inspection collects, when Redfish exposes them in a vendor-neutral way.
+- Re-inspection while `inspectionMode` stays `fast`.
+- Use of fast inspection as an alternative to agent inspection.
+- Dell and HPE BMC compatibility.
 
-The feature is additive. Agent inspection remains the default when `inspectionMode` is unset.
+Out of scope, from METAL-2015:
+
+- A non-Redfish inspection implementation, other than the admission check that IPMI cannot select fast mode.
+- OEM-specific Redfish fields and vendor-proprietary extensions.
+- Full parity with agent inspection for data that only the ramdisk can see.
+- Changes to the IPI installation flow.
+- GPU discovery. METAL-2015 records that no enterprise GPU hardware is available.
+- CPU socket count. That field is [METAL-2041](https://redhat.atlassian.net/browse/METAL-2041).
 
 ### 1.2 References
 
 - [OCPSTRAT-3566](https://redhat.atlassian.net/browse/OCPSTRAT-3566), feature requirements and acceptance criteria.
-- [METAL-1784](https://redhat.atlassian.net/browse/METAL-1784), Metal3 implementation epic.
+- [METAL-1784](https://redhat.atlassian.net/browse/METAL-1784), implementation epic.
+- [METAL-2015](https://redhat.atlassian.net/browse/METAL-2015), this test plan.
+- [cluster-baremetal-operator#692](https://github.com/openshift/cluster-baremetal-operator/pull/692), the METAL-2015 plan review.
 - [metal3-io/baremetal-operator inspection e2e](https://github.com/metal3-io/baremetal-operator/blob/main/test/e2e/inspection_test.go), including fast inspection, no-ramdisk evidence, and re-inspection.
 - [BareMetalHost inspect annotation](https://github.com/metal3-io/baremetal-operator/blob/main/docs/inspectAnnotation.md).
 - IEEE Std 829-2008, IEEE Standard for Software and System Test Documentation.
 
 ### 1.3 Test overview
 
-The automated coverage is implemented in `tests-extension/openshift/test/e2e/fast_inspection.go` as two tests.
+System tests live in `tests-extension/openshift/test/e2e/fast_inspection.go`. They cover the METAL-2015 cases marked automated in section 2.2. The remaining METAL-2015 cases stay in this plan and are manual or are not run by this suite. That split is the same one used by the METAL-1947 plan: the document lists every case, and the Go tests implement the automated rows.
 
-The Level0 test runs on every bare-metal CI job. It uses server-side dry runs and does not change a host. It validates admission for supported, invalid, contradictory, and IPMI configurations, then verifies that an already-provisioned host whose `inspectionMode` is unset or `agent` has `HardwareData`. It skips when the cluster has no Redfish, iDRAC, or iLO5 host.
+The Level0 test runs on bare-metal CI. It uses server-side dry runs, so it does not change a stored host. It checks that fast mode is accepted on a Redfish, iDRAC, or iLO5 host, that an invalid mode is rejected, that fast mode together with `inspect.metal3.io: disabled` is rejected, and that an `ipmi://` host is rejected. It then reads `HardwareData` for a provisioned host whose `inspectionMode` is unset or `agent`. It skips when the cluster has no Redfish, iDRAC, or iLO5 host.
 
-The disruptive test runs only when the cluster contains an unconsumed BMH with `spec.inspectionMode: fast` and a Redfish, iDRAC, or iLO5 address. Set `FAST_INSPECTION_BMH` to the host name to choose one host when more than one qualifies. It validates the initial inspection and then deletes `HardwareData` and requests re-inspection. Run it once on the qualified Dell hardware and once on the qualified HPE hardware.
-
-The one-minute acceptance target is recorded by the disruptive test but is not an automated failure threshold. The requirement applies only when individual BMC responses are below 0.1 seconds. The lab has no per-request BMC probe and does not inject latency, so the test records the inspection duration for a person to judge. It does not try to measure each Redfish call.
+The disruptive test runs when the cluster has an unconsumed host with `spec.inspectionMode: fast` and a Redfish, iDRAC, or iLO5 address. `FAST_INSPECTION_BMH` selects the host for the Dell run and again for the HPE run. The test checks the initial inspection, the inventory METAL-2015 requires when Redfish returns it, the no-boot evidence used by the upstream e2e, and re-inspection after `HardwareData` is deleted.
 
 ## 2. Details
 
@@ -61,217 +73,306 @@ The one-minute acceptance target is recorded by the disruptive test but is not a
 | TI-DELL | Dell BMC using `idrac-virtualmedia` or `idrac-redfish` |
 | TI-HPE | HPE BMC using `redfish-virtualmedia`, `ilo5-virtualmedia`, or `ilo5-redfish` |
 
-### 2.2 Requirements and traceability
+`ilo5-virtualmedia` and `ilo5-redfish` are included because those drivers use the Redfish inspect interface. A Dell result still counts only for `idrac-virtualmedia` or `idrac-redfish`.
+
+### 2.2 Test traceability
+
+These are the METAL-2015 case identifiers.
 
 | Case | Requirement | Item | Execution | Automated by |
 |---|---|---|---|---|
-| TC-FAST-001 | A user can request fast inspection on a Redfish, iDRAC, or iLO5 BMH | TI-API | Automated | Level0 |
-| TC-FAST-002 | Invalid `inspectionMode` values are rejected | TI-API | Automated | Level0 |
-| TC-FAST-003 | `fast` conflicts with legacy `inspect.metal3.io: disabled` | TI-API | Automated | Level0 |
-| TC-FAST-004 | IPMI cannot use fast out-of-band inspection | TI-API | Automated | Level0 |
-| TC-FAST-005 | HardwareData from a provisioned host inspected with agent mode remains readable | TI-HD | Automated | Level0 |
-| TC-FAST-006 | Fast inspection reaches `available` without an error | TI-BMO, TI-BMH | Automated | Disruptive |
-| TC-FAST-007 | Inspection duration is measured for the one-minute acceptance target | TI-BMH, TI-IRONIC | Automated measurement; lab evaluation | Disruptive |
-| TC-FAST-008 | CPU count, memory, and at least one NIC are collected | TI-HD | Automated | Disruptive |
-| TC-FAST-009 | Additional vendor-neutral inventory is recorded when present | TI-HD | Automated observation | Disruptive |
-| TC-FAST-010 | Fast inspection does not run the inspection ramdisk | TI-BMH, TI-HD | Automated | Disruptive |
-| TC-FAST-011 | Re-inspection uses fast mode and creates a later inspection operation | TI-BMO, TI-BMH, TI-HD | Automated | Disruptive |
-| TC-FAST-012 | Fast inspection works on the qualified Dell configuration | TI-DELL | Lab execution | Disruptive |
-| TC-FAST-013 | Fast inspection works on the qualified HPE configuration | TI-HPE | Lab execution | Disruptive |
+| TC-FUNC-01 | Fast inspection completes within 1 minute when BMC responses are nominal | TI-BMH, TI-IRONIC | Duration recorded; the 1 minute goal is judged in the lab | Disruptive |
+| TC-FUNC-02 | Fast inspection does not boot a payload | TI-BMH, TI-HD | Automated for empty hostname and NIC IPs; BMC console check is manual | Disruptive, in part |
+| TC-FUNC-03 | CPU information collected through Redfish | TI-HD | Automated for count; architecture and model logged when present | Disruptive |
+| TC-FUNC-04 | Memory capacity collected through Redfish | TI-HD | Automated | Disruptive |
+| TC-FUNC-05 | Network interfaces collected through Redfish | TI-HD | Automated for at least one NIC; name, masked MAC, model, speed, and PCI address logged when present | Disruptive |
+| TC-FUNC-06 | Storage devices collected through Redfish | TI-HD | Logged when present; disk type and rotational are not pass criteria | Disruptive |
+| TC-FUNC-07 | System vendor information collected through Redfish | TI-HD | Logged when present | Disruptive |
+| TC-FUNC-08 | Firmware information collected through Redfish | TI-HD | BIOS fields logged from `HardwareData` when present; `HostFirmwareComponents` comparison is manual | Disruptive, in part |
+| TC-FUNC-09 | Re-inspection keeps fast mode | TI-BMO, TI-BMH, TI-API | Automated, including the dry-run rejection of `inspect.metal3.io: disabled` together with fast mode | Level0 and disruptive |
+| TC-FUNC-10 | A user can select fast inspection | TI-API | Automated dry-run accept of `fast` and reject of `banana` | Level0 |
+| TC-FUNC-11 | `HardwareData` schema is populated | TI-HD | Automated for CPU count, memory, and at least one NIC | Disruptive |
+| TC-FUNC-12 | Inspection state is visible on the BareMetalHost | TI-BMO, TI-BMH | Automated | Disruptive |
+| TC-DEPLOY-01 | Fast inspection on a multi-node cluster | TI-BMH | Not run by this suite | — |
+| TC-DEPLOY-02 | Fast inspection on a compact cluster | TI-BMH | Not run by this suite | — |
+| TC-DEPLOY-03 | Fast inspection on single-node OpenShift | TI-BMH | Not run by this suite | — |
+| TC-INTEROP-01 | Fast inspection is an alternative to agent inspection | TI-API, TI-HD | Automated for the default agent path remaining readable | Level0, in part |
+| TC-INTEROP-02 | Fast inspection with the existing provision workflow | TI-BMO | Not run by this suite | — |
+| TC-NFR-PERF-01 | Inspection completes within 1 minute | TI-BMH | Same result as TC-FUNC-01 | Disruptive |
+| TC-NFR-PERF-02 | A slow BMC at 0.5 seconds per response finishes within 3 minutes | TI-IRONIC | Manual | — |
+| TC-NFR-PERF-03 | Duration compared with agent inspection | TI-BMH | Not run by this suite | — |
+| TC-NFR-REL-01 | A BMC timeout is handled without crashing | TI-BMO | Not run by this suite | — |
+| TC-NFR-REL-02 | Transient Redfish failures are retried | TI-IRONIC | Not run by this suite | — |
+| TC-NFR-REL-03 | Incomplete Redfish data does not corrupt the host | TI-HD | Covered with TC-NEG-04 for omitted optional fields | Disruptive, in part |
+| TC-NFR-COMPAT-01 | Dell compatibility | TI-DELL | Lab execution | Disruptive |
+| TC-NFR-COMPAT-02 | HPE compatibility | TI-HPE | Lab execution | Disruptive |
+| TC-NFR-COMPAT-03 | Redfish 1.6, 1.8, and 1.10 | TI-IRONIC | Manual | — |
+| TC-NFR-SEC-01 | BMC credential storage | TI-API | Not run by this suite | — |
+| TC-NFR-SEC-02 | TLS certificate verification | TI-API | Not run by this suite | — |
+| TC-NFR-USE-01 | Admission errors name the rejected configuration | TI-API | Automated for the contradictory annotation and the IPMI driver | Level0 |
+| TC-NFR-USE-02 | Inspection status is reported | TI-BMH | Automated | Disruptive |
+| TC-OPS-01 | Failure troubleshooting workflow | TI-BMO | Not run by this suite | — |
+| TC-OPS-02 | BMC connectivity diagnostics | TI-BMO | Not run by this suite | — |
+| TC-OPS-03 | Inspection metrics | TI-BMO | Not run by this suite | — |
+| TC-OPS-04 | Failure logging | TI-BMO | Not run by this suite | — |
+| TC-NEG-01 | OEM-specific fields are not required | TI-HD | Automated by not asserting OEM fields | Disruptive |
+| TC-NEG-02 | A non-Redfish protocol cannot use fast inspection | TI-API | Automated for `ipmi://` | Level0 |
+| TC-NEG-03 | The IPI install flow is unchanged | TI-BMO | Not run by this suite | — |
+| TC-NEG-04 | Missing Redfish fields do not block inspection | TI-HD | Automated for optional inventory | Disruptive |
+| TC-REG-01 | Agent inspection still works when the mode is unset | TI-HD | Automated | Level0 |
+| TC-REG-02 | Provisioning after fast inspection | TI-BMO | Not run by this suite | — |
+| TC-REG-03 | Provisioning after agent inspection | TI-BMO | Not run by this suite | — |
+| TC-REG-04 | The host returns to `available` through the inspection states | TI-BMO | Automated | Disruptive |
+| TC-REG-05 | An existing `HardwareData` object remains readable | TI-HD | Automated with TC-REG-01 | Level0 |
+
+The automated tests are:
+
+- `Author:snaoum-High-METAL-1784-Validate fast inspection API and agent inspection regression [Level0]`
+- `Author:snaoum-High-METAL-1784-Inspect and re-inspect a host using fast out-of-band inspection [Serial][Disruptive]`
+
+METAL-2015 marks TC-OPS-03 as a gap and TC-OPS-01, TC-OPS-02, and TC-OPS-04 as partial. They stay in the table so the coverage map is unchanged. METAL-2015 also says deployment testing focuses on BMC and hardware variation, so TC-DEPLOY-01, TC-DEPLOY-02, and TC-DEPLOY-03 are not separate executions.
 
 ### 2.3 Features to be tested
 
-- `inspectionMode: fast` accepted on an existing Redfish, iDRAC, or iLO5 BMH using a server-side dry-run patch. The Level0 test skips when no such host exists.
-- An enum value outside `disabled`, `agent`, and `fast` rejected by the API.
-- The contradictory legacy disabled annotation and fast field rejected by admission.
-- A dry-run create with an `ipmi://` address and fast mode rejected because IPMI has no out-of-band inspect interface.
-- At least one provisioned BMH whose `inspectionMode` is unset or `agent` has a readable `HardwareData` object. A host inspected with `fast` does not satisfy this check.
-- Initial fast inspection passes through `inspecting` and reaches `available` with an empty `status.errorMessage`.
-- `status.operationHistory.inspect.start` and `end` are populated and produce a recorded duration.
-- `HardwareData` has a CPU count greater than zero, memory greater than zero, and at least one NIC.
-- CPU architecture and model; NIC name, masked MAC, model, speed and PCI address; disk size, vendor and model; system manufacturer and product; and BIOS vendor, version and date are logged when Redfish supplies them. Serial numbers are not logged.
-- Disk `type` and `rotational` are not pass criteria. Some BMC data classifies SSDs as rotational HDDs.
-- BMH status and `HardwareData` contain an empty hostname and empty NIC IPs. These values are populated by the inspection ramdisk; remaining empty is the automated evidence that the ramdisk did not run. Host power state is not a pass criterion.
-- After `HardwareData` is deleted and an empty `inspect.metal3.io` annotation is added, the host returns to `available`, removes the annotation, retains `inspectionMode: fast`, and records a new inspection start that is not before the prior inspection end. The test passes if re-inspection is already `available` before a poll observes `inspecting`.
+- `inspectionMode: fast` accepted on an existing Redfish, iDRAC, or iLO5 host by a server-side dry-run patch (TC-FUNC-10). The Level0 test skips when no such host exists.
+- A value outside `disabled`, `agent`, and `fast` rejected by the API (TC-FUNC-10).
+- `inspect.metal3.io: disabled` together with fast mode rejected with `inspect.metal3.io annotation and inspectionMode field have contradicting values` (TC-FUNC-09, TC-NFR-USE-01).
+- A dry-run create with `ipmi://192.0.2.1` and fast mode rejected with `BMC driver ipmi does not support fast (out-of-band) inspection` (TC-NEG-02).
+- A provisioned host whose `inspectionMode` is unset or `agent` still has readable `HardwareData` (TC-REG-01, TC-REG-05, TC-INTEROP-01). A host inspected with `fast` does not satisfy this check.
+- Initial fast inspection reaches `available` with an empty `status.errorMessage` and a populated inspection start and end (TC-FUNC-12, TC-REG-04).
+- The inspection duration is recorded for the one-minute goal (TC-FUNC-01, TC-NFR-PERF-01). The suite does not fail only because the duration is over 60 seconds. The API does not show the time of each BMC response, and the lab has no per-request probe.
+- `HardwareData` has a CPU count greater than zero, memory greater than zero, and at least one NIC (TC-FUNC-03, TC-FUNC-04, TC-FUNC-05, TC-FUNC-11).
+- CPU architecture and model; NIC name, masked MAC, model, speed, and PCI address; disk size, vendor, and model; system manufacturer and product; and BIOS vendor, version, and date are logged when Redfish supplies them (TC-FUNC-03, TC-FUNC-05, TC-FUNC-06, TC-FUNC-07, TC-FUNC-08). Serial numbers are not written to the log.
+- Disk `type` and `rotational` are recorded and are not pass criteria. Some BMC data classifies SSDs as rotational HDDs.
+- Hostname and every NIC IP stay empty on the BareMetalHost status and on `HardwareData` (TC-FUNC-02). The inspection ramdisk fills those fields. A manual BMC console check can be attached to the same case.
+- After `HardwareData` is deleted and an empty `inspect.metal3.io` annotation is set, the host returns to `available`, the annotation is removed, `inspectionMode` stays `fast`, and the new inspection start is not before the previous end (TC-FUNC-09). The case passes when that new operation is already `available` before a poll sees `inspecting`.
+- The same disruptive test on the qualified Dell host and the qualified HPE host (TC-NFR-COMPAT-01, TC-NFR-COMPAT-02).
 
-### 2.4 Features not to be tested
+### 2.4 Features not to be tested by this suite
 
-The following are outside this Go test:
+These METAL-2015 cases stay in section 2.2. This suite does not execute them:
 
-- Cluster topology differences among multi-node, compact, and single-node deployments. Inspection is a host-to-BMC operation.
-- Artificial BMC response delays, including the proposed 0.5-second response case.
-- A pass/fail comparison with agent-inspection duration.
-- BMC disconnects, transient network faults, or deliberate suppression of Redfish fields.
-- Redfish version matrices beyond the firmware installed on the Dell and HPE lab hosts.
-- BMC credential storage and TLS certificate validation, which are existing BMH behavior.
-- New metrics or diagnostic commands.
-- Non-Redfish implementations other than the dry-run IPMI rejection.
-- IPI installation-flow changes.
-- Provisioning a host after fast inspection.
-- GPU inventory, pending suitable enterprise GPU hardware.
-- CPU socket count, tracked separately by METAL-2041.
-- Assertions on disk type or rotational status.
-- Required firmware fields. Firmware is logged only when the BMC returns it.
+- TC-DEPLOY-01, TC-DEPLOY-02, and TC-DEPLOY-03. Inspection is a host-to-BMC operation. METAL-2015 says to test BMC and hardware variation rather than cluster topology.
+- TC-NFR-PERF-02. The lab cannot inject a 0.5-second BMC response.
+- TC-NFR-PERF-03. A duration comparison with agent inspection.
+- TC-NFR-REL-01 and TC-NFR-REL-02. Injected BMC timeouts and transient faults.
+- TC-NFR-COMPAT-03. A Redfish 1.6, 1.8, and 1.10 matrix beyond the firmware on the Dell and HPE lab hosts.
+- TC-NFR-SEC-01 and TC-NFR-SEC-02. Credential storage and the TLS certificate matrix are existing BareMetalHost behavior.
+- TC-OPS-01, TC-OPS-02, TC-OPS-03, and TC-OPS-04. Operational troubleshooting, diagnostics, metrics, and log review.
+- TC-INTEROP-02, TC-REG-02, and TC-REG-03. Provisioning a host after inspection.
+- TC-NEG-03. An IPI reinstall.
+- GPU inventory, and CPU socket count from METAL-2041.
+- A pass/fail assertion on disk type or rotational status.
 
 ### 2.5 Approach
 
-The Level0 test selects an existing BMH whose address begins with `redfish`, `idrac`, or `ilo5`. `ilo5-virtualmedia` and `ilo5-redfish` use the Redfish inspect interface, so admission accepts fast mode on them. If no such host exists, the Level0 test skips. All admission operations use `--dry-run=server`, so neither its spec nor annotations are stored. The IPMI case uses a generated BMH manifest with the selected host's credentials reference and boot MAC, a documentation-only IP address, and a unique name; the object is never persisted.
+The Level0 test selects an existing host whose BMC address begins with `redfish`, `idrac`, or `ilo5` and whose `inspect.metal3.io` annotation is not `disabled`. Every admission call uses `--dry-run=server`. The IPMI case creates a generated host with the selected host's credentials reference, a boot MAC, `online: false`, and `ipmi://192.0.2.1`. That object is not stored.
 
-For the regression read, the test searches provisioned BMHs whose `inspectionMode` is unset or `agent` until it finds one with a readable, non-null `HardwareData.spec.hardware`. A provisioned host that was inspected with `fast` does not count. The test does not trigger agent re-inspection and does not reboot a provisioned machine.
+The regression read searches provisioned hosts whose `inspectionMode` is unset or `agent` until one has non-null `HardwareData.spec.hardware`. It does not request re-inspection and it does not reboot a machine.
 
-The disruptive test selects a BMH only when all these conditions are true:
+The disruptive test selects a host only when `inspectionMode` is `fast`, `consumerRef` is absent, and the driver scheme begins with `redfish`, `idrac`, or `ilo5`. Set `FAST_INSPECTION_BMH` to run one named host. A name that is missing or ineligible fails the test. When the variable is unset, the test uses the first qualifying host and skips when none exists. Run it once for the Dell host and once for the HPE host.
 
-- `spec.inspectionMode` is `fast`;
-- `spec.consumerRef` is absent;
-- the BMC driver scheme begins with `redfish`, `idrac`, or `ilo5`.
+Polling uses a two-second interval. If the first inspection finished before polling started, the populated start and end times are the state evidence. Re-inspection deletes `HardwareData` and sets `inspect.metal3.io` to an empty value, which is the upstream baremetal-operator e2e procedure. Re-inspection passes when the host is `available` and the new start is not before the previous end.
 
-Set `FAST_INSPECTION_BMH` to a host name to run one specific host. When that variable is set, a host that does not qualify fails the test. When it is unset, the test uses the first qualifying host and skips if none exists. Run the Dell host and the HPE host as two invocations. A Dell result counts only with `idrac-virtualmedia` or `idrac-redfish`. An HPE result counts with `redfish-virtualmedia`, `ilo5-virtualmedia`, or `ilo5-redfish`.
-
-The test polls at two-second intervals. If the initial inspection completed before the test began polling, populated inspection start and end times provide the state-machine evidence. Re-inspection is initiated by deleting the `HardwareData` object and applying `inspect.metal3.io` with an empty value, matching the upstream BMO e2e procedure. Re-inspection passes when the host is `available` and the new inspection start is not before the previous inspection end, including when the `inspecting` state was not observed.
-
-No cleanup patch is required after successful re-inspection: BMO removes the annotation and recreates `HardwareData`, while the configured mode remains `fast`. If execution is interrupted after annotation, BMO continues reconciling the request. The dedicated host remains unconsumed.
+No cleanup patch is required after a successful re-inspection. The operator removes the annotation and recreates `HardwareData`, and the mode stays `fast`. The host stays unconsumed.
 
 ### 2.6 Item pass/fail criteria
 
-The Level0 case passes when:
+The feature passes when every automated case in section 2.2 has passed or has an agreed skip, and the manual rows have a recorded lab result or an agreed deferral on METAL-2015.
 
-- fast mode is accepted on the selected Redfish, iDRAC, or iLO5 host;
-- `banana` is rejected;
-- fast mode plus `inspect.metal3.io: disabled` is rejected with a contradictory-values error;
-- fast mode on an `ipmi://` host is rejected with the unsupported-driver error; and
-- at least one provisioned BMH whose `inspectionMode` is unset or `agent` has `HardwareData`.
+The Level0 test passes when fast mode is accepted, `banana` is rejected, the contradictory annotation is rejected with the contradicting-values error, the IPMI create is rejected with the unsupported-driver error, and one provisioned agent-mode host has `HardwareData`. It skips when the cluster has no Redfish, iDRAC, or iLO5 host.
 
-The Level0 case skips when the cluster has no Redfish, iDRAC, or iLO5 host.
+The disruptive test passes when the host reaches `available` with an empty error, CPU count and memory are positive, at least one NIC exists, hostname and every NIC IP are empty, the duration is recorded, and re-inspection returns to `available` with a new start that is not before the previous end. Optional Redfish fields that the BMC omits do not fail the test. A nonempty hostname or NIC IP fails TC-FUNC-02. A Dell or HPE result counts only for the driver schemes in section 2.1.
 
-The disruptive case passes when:
-
-- the host reaches `available` after an inspection operation and has an empty error message;
-- CPU count and memory are positive and at least one NIC exists;
-- hostname and every NIC IP are empty in both BMH status and `HardwareData`;
-- the initial duration is recorded without an unconditional 60-second failure;
-- re-inspection returns to `available` with a new operation whose start is not before the first operation's end;
-- missing a poll of the `inspecting` state does not fail re-inspection when that new operation is already complete;
-- the annotation is removed, mode remains `fast`, error remains empty, and the recreated inventory meets the same assertions.
-
-A Dell or HPE compatibility result passes only on the driver scheme listed in section 2.5. Optional missing Redfish data is recorded but does not fail the case. A nonempty hostname or NIC IP fails because it indicates that agent-derived data was populated.
+A skip of the disruptive test is allowed when no unconsumed fast-mode host exists. That skip does not close TC-NFR-COMPAT-01 or TC-NFR-COMPAT-02. Those two cases still need the Dell run and the HPE run.
 
 ### 2.7 Suspension criteria and resumption requirements
 
-Suspend disruptive execution if the dedicated host is consumed, its BMC is unreachable, the BMH or `HardwareData` CRDs are unavailable, or another operation changes the selected host while inspection is running.
+Stop the disruptive test when the selected host is consumed, its BMC is unreachable, the BareMetalHost or `HardwareData` CRDs are unavailable, or another operation changes that host during inspection.
 
-Resume after the host is unconsumed, BMC access is restored, the operator is healthy, and the BMH is either ready to inspect or has completed its initial fast inspection. Do not repurpose a control-plane or provisioned host for this case.
+Resume after the host is unconsumed, BMC access is restored, the operator is healthy, and the host is ready to inspect or has finished its initial fast inspection. Do not use a control-plane or provisioned host for this case.
 
 ### 2.8 Test deliverables
 
-- This plan.
-- `tests-extension/openshift/test/e2e/fast_inspection.go`.
+- This plan, carrying the METAL-2015 case identifiers.
+- The system tests in `tests-extension/openshift/test/e2e/fast_inspection.go`.
 - Level0 CI results.
-- One disruptive Dell result and one disruptive HPE result, including driver, server model, available firmware/Redfish versions, initial and repeat durations, and recorded optional inventory.
-- Defect reports for feature, plan, or automation failures found during execution.
+- One disruptive Dell result and one disruptive HPE result, including driver, server model, firmware or Redfish version when the BMC reports it, both durations, and the optional inventory that was returned.
+- Defects filed from the run, on the feature, the plan, or the automation.
+- A result against [METAL-2015](https://redhat.atlassian.net/browse/METAL-2015) for the manual rows.
 
-### 2.9 Test case procedures
+### 2.9 Test case outline
 
-#### TC-FAST-001 Supported fast mode
+#### TC-FUNC-01 and TC-NFR-PERF-01 Duration
 
-Precondition: at least one existing BMH has a Redfish, iDRAC, or iLO5 address and does not carry the legacy disabled annotation. If none exists, the test skips.
+Input: the disruptive host from section 2.5.
 
-Steps:
+Expected result: `status.operationHistory.inspect.start` and `end` are set, and the log contains the duration. The one-minute goal is evaluated from that duration together with the lab's BMC conditions. The automated test does not fail only because the duration exceeds 60 seconds.
 
-1. Server-side dry-run patch `spec.inspectionMode` to `fast`.
+#### TC-FUNC-02 No payload boot
 
-Expected result: admission accepts the resulting BMH and no stored object changes.
+Automated input: the host after fast inspection.
 
-#### TC-FAST-002 Invalid mode
+Automated expected result: hostname and every NIC IP are empty on the BareMetalHost hardware status and on `HardwareData`.
 
-Input: the host from TC-FAST-001 and a server-side dry-run patch setting `inspectionMode: banana`.
+Manual addition from METAL-2015: BMC, console, or system-event evidence that the machine did not boot a payload. Attach that evidence to the same case when the lab collects it.
 
-Expected result: the API rejects the value and the stored host does not change.
+#### TC-FUNC-03 through TC-FUNC-08 and TC-FUNC-11 Inventory
 
-#### TC-FAST-003 Contradictory disabled annotation
+Input: `HardwareData` for the disruptive host.
 
-Input: one server-side dry-run patch setting `spec.inspectionMode: fast` and annotation `inspect.metal3.io: disabled`.
+Expected result: CPU count is greater than zero, memory is greater than zero, and at least one NIC exists. Architecture, model, NIC identity, disk size and description, system vendor, and BIOS fields are logged when present. Clock speed and a `HostFirmwareComponents` comparison are manual notes on TC-FUNC-03 and TC-FUNC-08. Missing optional fields do not fail the case (TC-NEG-04, TC-NFR-REL-03). OEM fields are not required (TC-NEG-01).
 
-Expected result: admission rejects the resulting host with `inspect.metal3.io annotation and inspectionMode field have contradicting values`.
+#### TC-FUNC-09 Re-inspection
 
-#### TC-FAST-004 Unsupported IPMI driver
+Input: the available host from the initial inspection, plus one Level0 dry-run that sets fast mode and `inspect.metal3.io: disabled` together.
 
-Input: a server-side dry-run create of a BMH with `inspectionMode: fast`, an `ipmi://192.0.2.1` address, valid-shaped boot MAC, and an existing credentials reference.
-
-Expected result: admission rejects the object with `BMC driver ipmi does not support fast (out-of-band) inspection`. The object is not stored and the documentation-only address is never contacted.
-
-#### TC-FAST-005 Agent-inspection regression read
-
-Precondition: the installed bare-metal cluster contains an already-provisioned BMH whose `inspectionMode` is unset or `agent`.
-
-Steps:
-
-1. Find a BMH in `provisioned` whose `inspectionMode` is unset or `agent`.
-2. Read the `HardwareData` object with the same name.
-
-Expected result: at least one such host has a readable object with non-null `spec.hardware`. A host inspected with `fast` does not satisfy this case. The test does not request re-inspection.
-
-#### TC-FAST-006 through TC-FAST-010 Initial fast inspection
-
-Precondition: a dedicated, unconsumed BMH has `inspectionMode: fast` and a Redfish, iDRAC, or iLO5 address. Set `FAST_INSPECTION_BMH` to that host's name when the cluster has more than one qualifying host.
-
-Steps:
-
-1. Observe `inspecting`, or read a completed inspection operation if it finished before polling began.
-2. Wait for `available`.
-3. Read `status.errorMessage`, `status.operationHistory.inspect`, BMH hardware status, and `HardwareData`.
-4. Record the operation duration and optional inventory fields.
-5. Validate CPU count, memory, NIC presence, hostname and NIC IPs.
-
-Expected result: the host is available without an error; start and end are present; the minimum inventory is present; hostname and all NIC IPs are empty. Duration is reported. Exceeding 60 seconds alone does not fail automation because the test does not measure individual BMC response latency.
-
-#### TC-FAST-011 Re-inspection
-
-Input: the available host and completed operation from TC-FAST-006.
-
-Steps:
+Steps for the live host:
 
 1. Save the first inspection end time.
 2. Delete the host's `HardwareData`.
 3. Set `inspect.metal3.io` to an empty value.
-4. Wait until the host is `available` and its inspection start is not before the saved end. Observing `inspecting` is not required when that new operation has already finished.
-5. Read the BMH and recreated `HardwareData`.
+4. Wait until the host is `available` and the inspection start is not before the saved end.
 
-Expected result: the second inspection start is not before the saved end; `inspectionMode` is still `fast`; the annotation is absent; the error is empty; minimum inventory is present; and hostname and all NIC IPs remain empty.
+Expected result: the dry-run is rejected with the contradicting-values error. The live host stays on `inspectionMode: fast`, the annotation is gone, the error is empty, and the recreated inventory meets TC-FUNC-11 and TC-FUNC-02.
 
-#### TC-FAST-012 and TC-FAST-013 Hardware compatibility
+#### TC-FUNC-10 Select fast inspection
 
-Inputs:
+Input: a server-side dry-run patch to `inspectionMode: fast`, then a dry-run patch to `inspectionMode: banana`.
 
-- Dell lab host with `idrac-virtualmedia` or `idrac-redfish`.
-- HPE lab host with `redfish-virtualmedia`, `ilo5-virtualmedia`, or `ilo5-redfish`.
+Expected result: `fast` is accepted and `banana` is rejected. The stored host does not change.
 
-Steps: run TC-FAST-006 through TC-FAST-011 once on each host by setting `FAST_INSPECTION_BMH` to that host's name, and retain the test log.
+#### TC-FUNC-12 and TC-REG-04 State
 
-Expected result: both runs pass. The result records the driver, hardware model, available BMC/BIOS/Redfish versions, inspection durations, and all optional inventory returned by each BMC.
+Input: the disruptive host.
+
+Expected result: the test observes `inspecting`, or a completed inspection whose start and end are already set, and the host is then `available`.
+
+#### TC-NFR-USE-01 and TC-NEG-02 Admission errors
+
+Input: the contradictory dry-run from TC-FUNC-09, and a dry-run create with `ipmi://192.0.2.1`.
+
+Expected result: the outputs contain the contradicting-values substring and `BMC driver ipmi does not support fast (out-of-band) inspection`.
+
+#### TC-REG-01, TC-REG-05, and TC-INTEROP-01 Agent regression
+
+Input: a provisioned host whose `inspectionMode` is unset or `agent`.
+
+Expected result: its `HardwareData.spec.hardware` is non-null. The test does not re-inspect that host.
+
+#### TC-NFR-COMPAT-01 and TC-NFR-COMPAT-02 Hardware compatibility
+
+Input: one Dell host with `idrac-virtualmedia` or `idrac-redfish`, and one HPE host with `redfish-virtualmedia`, `ilo5-virtualmedia`, or `ilo5-redfish`. Set `FAST_INSPECTION_BMH` to each name in turn.
+
+Expected result: TC-FUNC-01 through TC-FUNC-12 pass on each host. The result records the driver, model, and the inventory the BMC returned.
+
+#### TC-NFR-PERF-02 Slow BMC
+
+Input: a BMC whose responses are about 0.5 seconds, when the lab can produce that condition.
+
+Expected result: inspection completes within 3 minutes. This suite does not inject that latency.
+
+#### TC-NFR-COMPAT-03 Redfish versions
+
+Input: the Redfish version reported by the Dell host and the HPE host.
+
+Expected result: the version is recorded. A separate 1.6, 1.8, and 1.10 matrix is manual.
+
+#### Cases not run by this suite
+
+TC-DEPLOY-01, TC-DEPLOY-02, TC-DEPLOY-03, TC-INTEROP-02, TC-NFR-PERF-03, TC-NFR-REL-01, TC-NFR-REL-02, TC-NFR-SEC-01, TC-NFR-SEC-02, TC-OPS-01, TC-OPS-02, TC-OPS-03, TC-OPS-04, TC-NEG-03, TC-REG-02, and TC-REG-03 stay in section 2.2 with the execution METAL-2015 gave them. This Go suite does not add steps for them. Their disposition is recorded on METAL-2015.
 
 ## 3. Test management
 
-### 3.1 Environment
+### 3.1 Planned activities
 
-- OpenShift bare-metal IPI cluster containing the feature payload. This pull request targets `main`, which carries the 5.2 line. The same tests cover 5.1 after they are cherry-picked to `release-5.1`. [METAL-1784](https://redhat.atlassian.net/browse/METAL-1784) still targets openshift-5.1, so the Jira bot warns that the epic version does not match `main`.
-- Healthy Cluster Baremetal Operator, Bare Metal Operator, Ironic and machine API.
+1. Confirm the payload includes `spec.inspectionMode: fast`.
+2. Run the Level0 test on a bare-metal cluster.
+3. Run the disruptive test with `FAST_INSPECTION_BMH` set to the Dell host, then to the HPE host.
+4. Execute the manual rows that the lab can run: the BMC console evidence for TC-FUNC-02, TC-FUNC-08 against `HostFirmwareComponents`, TC-NFR-PERF-02 if a slow BMC is available, and TC-NFR-COMPAT-03 from the reported Redfish versions.
+5. Record the result on [METAL-2015](https://redhat.atlassian.net/browse/METAL-2015).
+
+### 3.2 Environment
+
+- An OpenShift 5.1 bare-metal IPI cluster whose payload contains the feature. These tests are added on `main` and cherry-picked to `release-5.1`. METAL-1784 still targets openshift-5.1.
+- A healthy Cluster Baremetal Operator, Bare Metal Operator, Ironic, and machine API.
 - Network access from Ironic to the BMC.
-- One dedicated unconsumed Dell host and one dedicated unconsumed HPE host for compatibility execution.
+- One dedicated unconsumed Dell host and one dedicated unconsumed HPE host for TC-NFR-COMPAT-01 and TC-NFR-COMPAT-02.
+- METAL-2015 also allows a virtual BMC for development. The disruptive pass used for compatibility is the real Dell host and the real HPE host.
 
-### 3.2 Responsibilities
+### 3.3 Responsibilities
 
-QE owns this plan, automated implementation, lab execution, evidence and defect reporting. The feature owner reviews acceptance alignment and investigates product failures. Repository reviewers approve the plan and automation through the normal OpenShift review process.
+| Role | Name | Responsibility |
+|---|---|---|
+| QE lead | Steeve Goveas | METAL-2015 plan completeness |
+| QE | Salwa Naoum | This plan, the system tests, lab execution, and the result on METAL-2015 |
+| Feature owner and development lead | Dmitry Tantsur | Acceptance criteria and product failures |
+| Product management | Michal Zasepa | Business requirements |
 
-### 3.3 Risks and contingencies
+### 3.4 Interfaces
+
+QE depends on the Cluster Baremetal Operator and baremetal-operator build that ships in the payload, and on Ironic performing Redfish inspection when `inspectionMode` is `fast`. A failure inside Ironic, with the BareMetalHost mode and annotation set correctly, is still a failed case until inventory meets section 2.6.
+
+### 3.5 Resources
+
+One bare-metal IPI cluster for Level0, plus the Dell host and the HPE host for the disruptive runs. Each disruptive run waits up to 20 minutes for the initial inspection and up to 20 minutes for re-inspection.
+
+### 3.6 Training
+
+The tester needs to read a BareMetalHost, a `HardwareData` object, and the test log, and to set `FAST_INSPECTION_BMH` to the intended lab host. No separate product training is required.
+
+### 3.7 Schedule
+
+Level0 execution starts on a payload that contains `inspectionMode`. The Dell and HPE runs start when those hosts are enrolled with `inspectionMode: fast` and no `consumerRef`. METAL-2015 remains the ticket for the manual rows.
+
+### 3.8 Risks and contingencies
 
 | Risk | Contingency |
 |---|---|
-| The initial inspection completes before polling observes `inspecting` | Use the completed inspection operation's start and end as evidence |
-| BMC response latency makes a run exceed one minute | Record the duration and BMC conditions; evaluate the conditional acceptance criterion separately |
-| A vendor omits optional Redfish fields | Log the available subset; fail only required minimum inventory |
-| No dedicated fast-mode host exists | Skip the disruptive case; do not alter a consumed host |
-| Disk media classification is incorrect | Record size and descriptive fields; do not assert type or rotational status |
+| The initial inspection finishes before polling sees `inspecting` | Use the completed operation's start and end |
+| A run takes longer than one minute | Record the duration and the BMC conditions for TC-FUNC-01 |
+| A vendor omits optional Redfish fields | Log the fields that arrived; fail only the minimum inventory |
+| No unconsumed fast-mode host exists | Skip the disruptive test; do not change a consumed host |
+| Disk type or rotational is wrong for an SSD | Record size and the descriptive fields; do not assert type or rotational |
+| The lab cannot slow a BMC to 0.5 seconds per response | Leave TC-NFR-PERF-02 manual |
 
-### 3.4 Approval and completion
+## 4. General
 
-The plan is complete when the Level0 test passes in CI, the disruptive test passes on both qualified vendor configurations, discovered defects are filed and triaged, and the implementation PR has the normal `lgtm`, `approved`, valid Jira and passing-test status required for merge.
+### 4.1 Quality assurance
+
+A case result is accepted when the command output cited in section 2.9 is retained with the build identifier. Dry-run checks use `--dry-run=server`. A pass of the Level0 test does not close the Dell or HPE compatibility cases.
+
+### 4.2 Metrics
+
+- Cases executed, passed, failed, skipped, and not run, out of the METAL-2015 cases in section 2.2.
+- For the disruptive test, the initial duration and the re-inspection duration.
+
+### 4.3 Test coverage
+
+Section 2.2 is the METAL-2015 coverage map. The system tests automate admission, the agent-inspection regression read, initial fast inspection, the required inventory, the no-boot hostname and NIC IP evidence, re-inspection, and the Dell and HPE lab runs. The rows marked manual or not run by this suite stay on METAL-2015 until they are added or explicitly deferred there.
+
+### 4.4 Glossary
+
+| Term | Meaning |
+|---|---|
+| Fast inspection | `spec.inspectionMode: fast`. Ironic reads inventory through Redfish and does not boot the inspection ramdisk |
+| Agent inspection | The default mode. The Ironic Python Agent ramdisk boots on the host and fills inventory, including hostname and NIC IPs |
+| HardwareData | The inventory object in `openshift-machine-api` with the same name as the BareMetalHost |
+| IPI | Installer-provisioned infrastructure |
+
+### 4.5 Document history
+
+| Version | Date | Description |
+|---|---|---|
+| 1.0 | 2026-09-15 | METAL-2015 test plan, written by Steeve Goveas and reviewed in cluster-baremetal-operator#692. |
+| 1.1 | 2026-12-15 | Drafted the system-test details for the automated cases. |
+| 1.2 | 2026-12-15 | Restored the METAL-2015 case identifiers and the level-test-plan sections used by METAL-1947. |
+
+## 5. Approvals
+
+| Role | Name | Date | Result |
+|---|---|---|---|
+| QE lead | Steeve Goveas | | |
+| QE | Salwa Naoum | | |
+| Development | Dmitry Tantsur | | |
+| Product management | Michal Zasepa | | |
