@@ -8,7 +8,7 @@
 
 | Field | Value |
 |---|---|
-| Identifier | `TP-OCPSTRAT-2645-v1.11` |
+| Identifier | `TP-OCPSTRAT-2645-v1.12` |
 | Feature | [OCPSTRAT-2645](https://redhat.atlassian.net/browse/OCPSTRAT-2645) — [TP] Enable IPE on OCP: asynchronous metric collection and performance |
 | Engineering epic | [METAL-1669](https://redhat.atlassian.net/browse/METAL-1669) |
 | Test plan task | [METAL-2013](https://redhat.atlassian.net/browse/METAL-2013) |
@@ -34,6 +34,7 @@
 | v1.9 | 2026-12-07 | Architect answers to the open questions: async options from upstream change 1007649 (R15); host-specific async log message; 60 s interval kept (telco requirement); same-build sync baseline via `OS_SENSOR_DATA__ENABLE_ASYNC_COLLECTION=false`; IPI-only scope with telco scenarios tested by Telco; new RK-14 (`wait_timeout` longer than the interval). |
 | v1.10 | 2026-12-14 | Q7 confirmed by the architect: the unauthenticated endpoint is acceptable for TP; the GA epic will fix it (RK-11). |
 | v1.11 | 2026-12-15 | Aligned with the CBO PR #683 review: TC-IPE-041 folded into OCP-88191; TC-IPE-044 picks hosts by Machine role; TC-IPE-046 adds a hold window; TC-IPE-049 checks the collection cadence instead of a pod restart; TC-IPE-052 automated; §6.4.1 updated. |
+| v1.12 | 2026-12-15 | TC-IPE-042 counts only payloads newer than the metal3 pod's start; first full e2e run (all specs pass on a 5.1 cluster, §6.4.1). |
 
 ---
 
@@ -256,7 +257,7 @@ Priority: **P1** = release-blocking, **P2** = high, **P3** = nice to have.
 |---|---|---|---|---|---|
 | TC-IPE-040 (OCP-88191) | Enable/disable through Provisioning CR | Patch `spec.prometheusExporter.enabled=true`/`false` | `metal3` pod gains/loses the `metal3-ironic-prometheus-exporter` container; `metal3-state:9608/metrics` serves data when enabled and is unreachable when disabled | P1 | F-18 |
 | TC-IPE-041 (OCP-90681, in OCP-88191) | ServiceMonitor, PrometheusRule, and port | Enable | `ServiceMonitor/metal3-ironic-prometheus-exporter`, `PrometheusRule/metal3-defaults`, and service port 9608 exist; removed on disable | P1 | F-19 |
-| TC-IPE-042 (OCP-90682) | CMO scrape | Query `up{job="metal3-state"}` in platform Prometheus | `1`; a `baremetal_last_payload_timestamp_seconds` series (matched by `node_name`) exists for every deployed (provisioned or externally provisioned) BMH with a Redfish/iDRAC BMC address | P1 | F-20 |
+| TC-IPE-042 (OCP-90682) | CMO scrape | Query `up{job="metal3-state"}` in platform Prometheus | `1`; a `baremetal_last_payload_timestamp_seconds` series (matched by `node_name`) whose value is newer than the metal3 pod's start exists for every deployed (provisioned or externally provisioned) BMH with a Redfish/iDRAC BMC address. `/shared` is an emptyDir, so an older payload comes from a previous pod; an instant query keeps returning such a series for up to 5 minutes after a rollout | P1 | F-20 |
 | TC-IPE-043 (OCP-90683) | Default rule groups | List rules in Prometheus | `baremetal.health` and `baremetal.monitoring` groups loaded, including `BaremetalStaleMetrics` (`> 300`, for 5m, as loaded in Prometheus) | P1 | F-21 |
 | TC-IPE-044 (OCP-91038) | Stale-metrics alert in-cluster | Prerequisite: at least one worker BMH (`provisioned`); SNO and compact clusters have none, so the hardware run uses the 3+1 topology (§11.1). Pick a provisioned Redfish BMH whose Machine has the worker role (a control-plane host replaced through the Machine API is also `provisioned`). Stop its collection by setting the `baremetalhost.metal3.io/detached` annotation (Ironic node removed; host keeps running). Wait up to 20 min. Remove the annotation. | `BaremetalStaleMetrics` fires for that host's `node_name` only (no newly firing alert for attached hosts); after re-attach the host returns to `OK`/`provisioned` and the alert resolves within 10 min | P1 | F-21, F-2 |
 | TC-IPE-045 | Day-1 enablement | Install with exporter enabled through install-time manifests | Metrics available after install with no manual steps | P1 | F-18 |
@@ -297,6 +298,8 @@ Run each scenario with the sync baseline (§6.2) and the 5.1 async image. **Time
 #### 6.4.1 E2E automation status
 
 OTE runs each spec on its own, so the `[Serial]` container's `BeforeAll` and `AfterAll` run once per spec. They enable the exporter only if it was off and restore it afterwards; on a cluster installed with the exporter on, they change nothing.
+
+First full run: every automated spec below passed on 2026-12-15 against a 5.1 nightly IPI cluster (3 control-plane + 2 worker Dell R650 hosts, `redfish-virtualmedia`, exporter off at the start), CBO PR #683 at `727a4c627`.
 
 | TC | Ginkgo spec | Status | Notes |
 |---|---|---|---|
@@ -349,7 +352,7 @@ OTE runs each spec on its own, so the `[Serial]` container's `BeforeAll` and `Af
 
 ## 9. Test Deliverables
 
-- This test plan (`TP-OCPSTRAT-2645-v1.11`)
+- This test plan (`TP-OCPSTRAT-2645-v1.12`)
 - Test case specifications in Polarion (linked to METAL-1671 / METAL-2013)
 - Automated test code: Ginkgo e2e PRs, the component test suite, and the perf harness scripts
 - Prow periodic job configuration (METAL-1670)
