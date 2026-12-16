@@ -8,7 +8,7 @@
 
 | Field | Value |
 |---|---|
-| Identifier | `TP-OCPSTRAT-2645-v1.13` |
+| Identifier | `TP-OCPSTRAT-2645-v1.14` |
 | Feature | [OCPSTRAT-2645](https://redhat.atlassian.net/browse/OCPSTRAT-2645) — [TP] Enable IPE on OCP: asynchronous metric collection and performance |
 | Engineering epic | [METAL-1669](https://redhat.atlassian.net/browse/METAL-1669) |
 | Test plan task | [METAL-2013](https://redhat.atlassian.net/browse/METAL-2013) |
@@ -16,7 +16,7 @@
 | Component under test | `ironic-image` (Ironic conductor plus `ironic-prometheus-exporter` container), with integration through `cluster-baremetal-operator` (CBO) and Cluster Monitoring Operator (CMO) |
 | QA contact | Jad Haj Yahya |
 | Status | Draft |
-| Date | 2026-12-15 |
+| Date | 2026-12-16 |
 
 **Revision history**
 
@@ -36,6 +36,7 @@
 | v1.11 | 2026-12-15 | Aligned with the CBO PR #683 review: TC-IPE-041 folded into OCP-88191; TC-IPE-044 picks hosts by Machine role; TC-IPE-046 adds a hold window; TC-IPE-049 checks the collection cadence instead of a pod restart; TC-IPE-052 automated; §6.4.1 updated. |
 | v1.12 | 2026-12-15 | TC-IPE-042 counts only payloads newer than the metal3 pod's start; first full e2e run (all specs pass on a 5.1 cluster, §6.4.1). |
 | v1.13 | 2026-12-15 | Per the CBO PR #683 review by Ironic maintainers, e2e checks use public interfaces only: TC-IPE-052 and TC-IPE-049 read the IPE metrics endpoint instead of conductor logs and notification files. TC-IPE-044 requires a fresh payload after re-attach; TC-IPE-046 requires every recorded BMH to be present. |
+| v1.14 | 2026-12-16 | TC-IPE-046 tracks only BMHs in steady states (`provisioned`, `externally provisioned`, `available`). |
 
 ---
 
@@ -262,7 +263,7 @@ Priority: **P1** = release-blocking, **P2** = high, **P3** = nice to have.
 | TC-IPE-043 (OCP-90683) | Default rule groups | List rules in Prometheus | `baremetal.health` and `baremetal.monitoring` groups loaded, including `BaremetalStaleMetrics` (`> 300`, for 5m, as loaded in Prometheus) | P1 | F-21 |
 | TC-IPE-044 (OCP-91038) | Stale-metrics alert in-cluster | Prerequisite: at least one worker BMH (`provisioned`); SNO and compact clusters have none, so the hardware run uses the 3+1 topology (§11.1). Pick a provisioned Redfish BMH whose Machine has the worker role (a control-plane host replaced through the Machine API is also `provisioned`). Stop its collection by setting the `baremetalhost.metal3.io/detached` annotation (Ironic node removed; host keeps running). Wait up to 20 min. Remove the annotation. | `BaremetalStaleMetrics` fires for that host's `node_name` only (no newly firing alert for attached hosts); after re-attach the host returns to `OK`/`provisioned`, reports a `baremetal_last_payload_timestamp_seconds` newer than the re-attach time, and the alert resolves within 10 min. The fresh payload is required because the alert also clears when the series disappears | P1 | F-21, F-2 |
 | TC-IPE-045 | Day-1 enablement | Install with exporter enabled through install-time manifests | Metrics available after install with no manual steps | P1 | F-18 |
-| TC-IPE-046 (in OCP-88191) | Day-2 enablement does not disrupt BMHs | Record each BMH's provisioning state, operationalStatus, and `operationHistory.inspect.start`; enable on the running cluster | Within 15 min of the metal3 rollout, every recorded BMH is present and back at its recorded state and status and stays there for 3 continuous minutes, so the check covers BMO re-registering hosts with the new Ironic; `inspect.start` unchanged (no re-inspection) | P1 | F-18 |
+| TC-IPE-046 (in OCP-88191) | Day-2 enablement does not disrupt BMHs | Record the provisioning state, operationalStatus, and `operationHistory.inspect.start` of each BMH in a steady state (`provisioned`, `externally provisioned`, `available`); hosts already inspecting or provisioning are not tracked, because they change for reasons unrelated to IPE. Enable on the running cluster | Within 15 min of the metal3 rollout, every recorded BMH is present and back at its recorded state and status and stays there for 3 continuous minutes, so the check covers BMO re-registering hosts with the new Ironic; `inspect.start` unchanged (no re-inspection) | P1 | F-18 |
 | TC-IPE-047 | Upgrade 5.0 → 5.1 with exporter enabled | Upgrade the cluster | Exporter stays enabled; async collection active. `/shared` is an emptyDir and the metal3 deployment uses `Recreate`, so series pause during the rollout and must resume within 2 intervals plus one scrape. Any label difference between 5.0 and 5.1 must match the documented one-time change from METAL-1657; label stability within 5.1 is checked across a metal3 pod restart with §6.2 | P1 | F-24 |
 | TC-IPE-048 | RHACM hub federation | Managed cluster with Observability addon; add the IPE metrics to the allowlist (default or custom, as documented) | Hardware metrics can be queried in hub Grafana/Thanos with the `cluster` label; dashboards render | P1 | F-23 |
 | TC-IPE-049 (OCP-91036) | Customization of the interval | 1) Read `spec.prometheusExporter.sensorCollectionInterval`. 2) Patch it to `59`. 3) Patch it to `120` (or `180` if already 120). 4) GET the metrics endpoint every 15 s and record each new value of `conductor_service_last_payload_timestamp_seconds` (Ironic sends a conductor payload at the start of every cycle, with or without nodes). | 1) `OS_SENSOR_DATA__INTERVAL` in `metal3-ironic` equals the spec value (60 if unset). 2) API rejects the patch (minimum 60); spec unchanged. 3) metal3 pod rolls out; env equals the new value. 4) Three consecutive values, each the new interval apart (-10 s/+30 s); both values are outside that band around the 160 s in `ironic.conf.j2`, so this shows the CR value, not the file, sets the cadence. `baremetal` ClusterOperator Available | P2 | F-22, F-4 |
@@ -353,7 +354,7 @@ First full run: every automated spec below passed on 2026-12-15 against a 5.1 ni
 
 ## 9. Test Deliverables
 
-- This test plan (`TP-OCPSTRAT-2645-v1.13`)
+- This test plan (`TP-OCPSTRAT-2645-v1.14`)
 - Test case specifications in Polarion (linked to METAL-1671 / METAL-2013)
 - Automated test code: Ginkgo e2e PRs, the component test suite, and the perf harness scripts
 - Prow periodic job configuration (METAL-1670)
