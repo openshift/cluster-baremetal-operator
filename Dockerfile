@@ -3,7 +3,8 @@
 FROM registry.ci.openshift.org/ocp/builder:rhel-9-golang-1.26-openshift-5.0 AS builder
 WORKDIR /go/src/github.com/openshift/cluster-baremetal-operator
 COPY . .
-RUN make build
+# Enable cgo so the RHEL Go toolchain can use the host's FIPS-enabled OpenSSL.
+RUN CGO_ENABLED=1 make build
 
 # Test extension builder stage (added by ote-migration)
 FROM registry.ci.openshift.org/ocp/builder:rhel-9-golang-1.26-openshift-5.0 AS test-extension-builder

@@ -48,6 +48,7 @@ import (
 	osclientset "github.com/openshift/client-go/config/clientset/versioned"
 	metal3iov1alpha1 "github.com/openshift/cluster-baremetal-operator/api/v1alpha1"
 	"github.com/openshift/cluster-baremetal-operator/controllers"
+	"github.com/openshift/cluster-baremetal-operator/internal/tlsprofile"
 	"github.com/openshift/cluster-baremetal-operator/provisioning"
 	utiltls "github.com/openshift/controller-runtime-common/pkg/tls"
 	"github.com/openshift/library-go/pkg/operator/events"
@@ -91,9 +92,10 @@ func main() {
 	}
 
 	config := ctrl.GetConfigOrDie()
+	osClient := osclientset.NewForConfigOrDie(rest.AddUserAgent(config, controllers.ComponentName))
 
 	// Read the APIServer CR to check tlsAdherence and optionally apply
-	// the cluster-wide TLS profile to the CBO webhook server.
+	// the cluster-wide TLS profile to the CBO webhook and metrics servers.
 	k8sClient, err := client.New(config, client.Options{Scheme: scheme})
 	if err != nil {
 		klog.ErrorS(err, "unable to create client for TLS profile fetch")
@@ -102,6 +104,12 @@ func main() {
 
 	tlsFetchCtx, tlsFetchCancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer tlsFetchCancel()
+
+	featureGates, err := controllers.ReadFeatureGates(tlsFetchCtx, osClient, releaseVersion)
+	if err != nil {
+		klog.ErrorS(err, "unable to get feature gates")
+		os.Exit(1)
+	}
 
 	var webhookTLSOpts []func(*tls.Config)
 	var tlsProfileSpec osconfigv1.TLSProfileSpec
@@ -120,11 +128,21 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Only apply the TLS profile to the webhook server when adherence is enforced.
+	// Only apply the TLS profile to the webhook and metrics servers when adherence is enforced.
 	if provisioning.ShouldHonorClusterTLSProfile(tlsAdherencePolicy) {
-		tlsConfig, unsupportedCiphers := utiltls.NewTLSConfigFromProfile(tlsProfileSpec)
-		if len(unsupportedCiphers) > 0 {
-			klog.Infof("TLS configuration contains unsupported ciphers that will be ignored: %v", unsupportedCiphers)
+		tlsProfileForServers, err := tlsprofile.ForCluster(featureGates.ApplyTLSProfileFeatureGates(tlsProfileSpec))
+		if err != nil {
+			klog.ErrorS(err, "unable to apply cluster TLS profile to webhook and metrics servers")
+			os.Exit(1)
+		}
+
+		tlsConfig, unsupportedTLSSettings, tlsConfigErr := utiltls.NewTLSConfigFromProfile(tlsProfileForServers)
+		if tlsConfigErr != nil {
+			klog.ErrorS(tlsConfigErr, "unable to create TLS configuration from APIServer TLS profile")
+			os.Exit(1)
+		}
+		if len(unsupportedTLSSettings) > 0 {
+			klog.Infof("TLS configuration contains unsupported ciphers or groups that will be ignored: %v", unsupportedTLSSettings)
 		}
 		webhookTLSOpts = append(webhookTLSOpts, tlsConfig)
 		klog.Info("Applying cluster TLS profile to webhook and metrics servers")
@@ -204,7 +222,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	osClient := osclientset.NewForConfigOrDie(rest.AddUserAgent(config, controllers.ComponentName))
 	kubeClient := kubernetes.NewForConfigOrDie(rest.AddUserAgent(config, controllers.ComponentName))
 	dynamicClient := dynamic.NewForConfigOrDie(rest.AddUserAgent(config, controllers.ComponentName))
 
@@ -214,12 +231,6 @@ func main() {
 	enabledFeatures, err := controllers.EnabledFeatures(startupCtx, osClient)
 	if err != nil {
 		klog.ErrorS(err, "unable to get enabled features")
-		os.Exit(1)
-	}
-
-	featureGates, err := controllers.ReadFeatureGates(startupCtx, osClient, releaseVersion)
-	if err != nil {
-		klog.ErrorS(err, "unable to get feature gates")
 		os.Exit(1)
 	}
 
@@ -278,8 +289,10 @@ func main() {
 	// Only add watcher for TLS profile if TLS Adherence is enabled
 	if provisioning.ShouldHonorClusterTLSProfile(tlsAdherencePolicy) {
 		tlsWatcher.OnProfileChange = func(ctx context.Context, old, new osconfigv1.TLSProfileSpec) {
-			klog.Infof("TLS profile changed, shutting down")
-			cancel()
+			if featureGates.TLSProfileChanged(old, new) {
+				klog.Info("TLS profile changed, shutting down")
+				cancel()
+			}
 		}
 	}
 
