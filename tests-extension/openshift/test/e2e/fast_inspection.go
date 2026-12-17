@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	fastInspectionMode       = "fast"
-	fastInspectionAnnotation = "inspect.metal3.io"
+	fastInspectionMode           = "fast"
+	fastInspectionAnnotation     = "inspect.metal3.io"
+	fastInspectionCommandTimeout = 2 * time.Minute
+	fastInspectionDeleteTimeout  = 20 * time.Minute
 )
 
 type fastInspectionBMHList struct {
@@ -31,7 +33,8 @@ type fastInspectionBMH struct {
 		Annotations map[string]string `json:"annotations"`
 	} `json:"metadata"`
 	Spec struct {
-		BMC struct {
+		Online bool `json:"online"`
+		BMC    struct {
 			Address                        string `json:"address"`
 			CredentialsName                string `json:"credentialsName"`
 			DisableCertificateVerification bool   `json:"disableCertificateVerification"`
@@ -102,10 +105,45 @@ type fastInspectionOperation struct {
 	End   time.Time `json:"end"`
 }
 
+// runFastInspectionCommand runs an oc command with a cancellation context.
+// CLI.Output uses exec.Cmd.Wait without a context, so using it directly from
+// a polling callback can outlive the poller's deadline if oc hangs.
+func runFastInspectionCommand(ctx context.Context, command *exutil.CLI) (string, error) {
+	cmd, stdout, stderr, err := command.Background()
+	if err != nil {
+		return "", err
+	}
+
+	waitErr := make(chan error, 1)
+	go func() {
+		waitErr <- cmd.Wait()
+	}()
+
+	select {
+	case err := <-waitErr:
+		output := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+		return output, err
+	case <-ctx.Done():
+		_ = cmd.Process.Kill()
+		<-waitErr
+		return "", ctx.Err()
+	}
+}
+
+func runFastInspectionCommandWithTimeout(command *exutil.CLI) (string, error) {
+	return runFastInspectionCommandWithDuration(command, fastInspectionCommandTimeout)
+}
+
+func runFastInspectionCommandWithDuration(command *exutil.CLI, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return runFastInspectionCommand(ctx, command)
+}
+
 func getFastInspectionBMHs(oc *exutil.CLI) fastInspectionBMHList {
-	raw, err := oc.AsAdmin().WithoutNamespace().Run("get").Args(
+	raw, err := runFastInspectionCommandWithTimeout(oc.AsAdmin().WithoutNamespace().Run("get").Args(
 		"baremetalhosts", "-n", machineAPINamespace, "-o=json",
-	).Output()
+	))
 	o.Expect(err).NotTo(o.HaveOccurred(), "failed to list BareMetalHosts")
 
 	var hosts fastInspectionBMHList
@@ -113,10 +151,10 @@ func getFastInspectionBMHs(oc *exutil.CLI) fastInspectionBMHList {
 	return hosts
 }
 
-func fetchFastInspectionBMH(oc *exutil.CLI, name string) (fastInspectionBMH, error) {
-	raw, err := oc.AsAdmin().WithoutNamespace().Run("get").Args(
+func fetchFastInspectionBMH(ctx context.Context, oc *exutil.CLI, name string) (fastInspectionBMH, error) {
+	raw, err := runFastInspectionCommand(ctx, oc.AsAdmin().WithoutNamespace().Run("get").Args(
 		"baremetalhost", name, "-n", machineAPINamespace, "-o=json",
-	).Output()
+	))
 	if err != nil {
 		return fastInspectionBMH{}, err
 	}
@@ -129,15 +167,17 @@ func fetchFastInspectionBMH(oc *exutil.CLI, name string) (fastInspectionBMH, err
 }
 
 func getFastInspectionBMH(oc *exutil.CLI, name string) fastInspectionBMH {
-	host, err := fetchFastInspectionBMH(oc, name)
+	ctx, cancel := context.WithTimeout(context.Background(), fastInspectionCommandTimeout)
+	defer cancel()
+	host, err := fetchFastInspectionBMH(ctx, oc, name)
 	o.Expect(err).NotTo(o.HaveOccurred(), "failed to get BareMetalHost %s", name)
 	return host
 }
 
 func getFastInspectionHardwareData(oc *exutil.CLI, name string) (fastInspectionHardwareData, error) {
-	raw, err := oc.AsAdmin().WithoutNamespace().Run("get").Args(
+	raw, err := runFastInspectionCommandWithTimeout(oc.AsAdmin().WithoutNamespace().Run("get").Args(
 		"hardwaredata", name, "-n", machineAPINamespace, "-o=json",
-	).Output()
+	))
 	if err != nil {
 		return fastInspectionHardwareData{}, err
 	}
@@ -161,17 +201,18 @@ func supportsFastInspection(address string) bool {
 		strings.HasPrefix(driver, "ilo5")
 }
 
-func fastInspectionEligible(host fastInspectionBMH) bool {
-	return host.Spec.InspectionMode == fastInspectionMode &&
+func fastInspectionReenrollmentEligible(host fastInspectionBMH) bool {
+	return host.Status.Provisioning.State == "available" &&
 		host.Spec.ConsumerRef == nil &&
+		host.Metadata.Annotations[fastInspectionAnnotation] != "disabled" &&
 		supportsFastInspection(host.Spec.BMC.Address)
 }
 
 func patchFastInspectionBMHDryRun(oc *exutil.CLI, name, patch string) (string, error) {
-	return oc.AsAdmin().WithoutNamespace().Run("patch").Args(
+	return runFastInspectionCommandWithTimeout(oc.AsAdmin().WithoutNamespace().Run("patch").Args(
 		"baremetalhost", name, "-n", machineAPINamespace,
 		"--type=merge", "-p", patch, "--dry-run=server",
-	).Output()
+	))
 }
 
 func createFastInspectionIPMIDryRun(oc *exutil.CLI, source fastInspectionBMH) (string, error) {
@@ -201,15 +242,149 @@ func createFastInspectionIPMIDryRun(oc *exutil.CLI, source fastInspectionBMH) (s
 	if err != nil {
 		return "", err
 	}
-	return oc.AsAdmin().WithoutNamespace().Run("create").Args(
+	return runFastInspectionCommandWithTimeout(oc.AsAdmin().WithoutNamespace().Run("create").Args(
 		"-f", "-", "--dry-run=server",
-	).InputString(string(raw)).Output()
+	).InputString(string(raw)))
+}
+
+func getFastInspectionBMHDocument(oc *exutil.CLI, name string) (map[string]any, error) {
+	raw, err := runFastInspectionCommandWithTimeout(oc.AsAdmin().WithoutNamespace().Run("get").Args(
+		"baremetalhost", name, "-n", machineAPINamespace, "-o=json",
+	))
+	if err != nil {
+		return nil, err
+	}
+	var document map[string]any
+	if err := json.Unmarshal([]byte(raw), &document); err != nil {
+		return nil, fmt.Errorf("decoding BareMetalHost %s: %w", name, err)
+	}
+	return document, nil
+}
+
+func prepareFastInspectionBMHDocument(document map[string]any, mode string) (map[string]any, error) {
+	raw, err := json.Marshal(document)
+	if err != nil {
+		return nil, err
+	}
+	var prepared map[string]any
+	if err := json.Unmarshal(raw, &prepared); err != nil {
+		return nil, err
+	}
+	metadata, ok := prepared["metadata"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("BareMetalHost document has no metadata")
+	}
+	for _, field := range []string{"resourceVersion", "uid", "creationTimestamp", "generation", "managedFields", "ownerReferences"} {
+		delete(metadata, field)
+	}
+	delete(prepared, "status")
+	spec, ok := prepared["spec"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("BareMetalHost document has no spec")
+	}
+	if mode == fastInspectionMode {
+		if annotations, ok := metadata["annotations"].(map[string]any); ok {
+			delete(annotations, fastInspectionAnnotation)
+		}
+		spec["inspectionMode"] = fastInspectionMode
+	}
+	return prepared, nil
+}
+
+func createFastInspectionBMHDocument(oc *exutil.CLI, document map[string]any) error {
+	raw, err := json.Marshal(document)
+	if err != nil {
+		return err
+	}
+	_, err = runFastInspectionCommandWithTimeout(oc.AsAdmin().WithoutNamespace().Run("create").Args(
+		"-f", "-",
+	).InputString(string(raw)))
+	return err
+}
+
+func waitForFastInspectionBMHDeleted(oc *exutil.CLI, name string) error {
+	err := wait.PollUntilContextTimeout(context.Background(), 2*time.Second, fastInspectionDeleteTimeout, true, func(ctx context.Context) (bool, error) {
+		output, err := runFastInspectionCommand(ctx, oc.AsAdmin().WithoutNamespace().Run("get").Args(
+			"baremetalhost", name, "-n", machineAPINamespace, "-o=name",
+		))
+		if err != nil && strings.Contains(strings.ToLower(output), "not found") {
+			return true, nil
+		}
+		return false, nil
+	})
+	return err
+}
+
+func waitForFastInspectionBMHAvailable(oc *exutil.CLI, name string) error {
+	err := wait.PollUntilContextTimeout(context.Background(), 2*time.Second, 20*time.Minute, true, func(ctx context.Context) (bool, error) {
+		host, err := fetchFastInspectionBMH(ctx, oc, name)
+		if err != nil {
+			return false, nil
+		}
+		if host.Status.Provisioning.State != "available" {
+			return false, nil
+		}
+		return true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("BareMetalHost %s did not become available: %w", name, err)
+	}
+	return nil
+}
+
+func restoreFastInspectionBMHDocument(oc *exutil.CLI, name string, document map[string]any) error {
+	// Remove a possibly partial object before restoring the original snapshot.
+	_, _ = runFastInspectionCommandWithDuration(oc.AsAdmin().WithoutNamespace().Run("delete").Args(
+		"baremetalhost", name, "-n", machineAPINamespace, "--wait=true",
+	), fastInspectionDeleteTimeout)
+	if err := waitForFastInspectionBMHDeleted(oc, name); err != nil {
+		return fmt.Errorf("waiting for BareMetalHost %s deletion: %w", name, err)
+	}
+	if err := createFastInspectionBMHDocument(oc, document); err != nil {
+		return err
+	}
+	return waitForFastInspectionBMHAvailable(oc, name)
+}
+
+func recreateFastInspectionBMH(oc *exutil.CLI, name string) (func() error, error) {
+	original, err := getFastInspectionBMHDocument(oc, name)
+	if err != nil {
+		return nil, fmt.Errorf("saving BareMetalHost %s: %w", name, err)
+	}
+	prepared, err := prepareFastInspectionBMHDocument(original, fastInspectionMode)
+	if err != nil {
+		return nil, fmt.Errorf("preparing BareMetalHost %s: %w", name, err)
+	}
+	restore, err := prepareFastInspectionBMHDocument(original, "")
+	if err != nil {
+		return nil, fmt.Errorf("preparing BareMetalHost %s for restoration: %w", name, err)
+	}
+
+	if _, err := runFastInspectionCommandWithDuration(oc.AsAdmin().WithoutNamespace().Run("delete").Args(
+		"baremetalhost", name, "-n", machineAPINamespace, "--wait=true",
+	), fastInspectionDeleteTimeout); err != nil {
+		restoreErr := restoreFastInspectionBMHDocument(oc, name, restore)
+		if restoreErr == nil {
+			return nil, fmt.Errorf("deleting BareMetalHost %s: %v (original restored)", name, err)
+		}
+		return nil, fmt.Errorf("deleting BareMetalHost %s: %w; restoring original: %v", name, err, restoreErr)
+	}
+	if err := createFastInspectionBMHDocument(oc, prepared); err != nil {
+		restoreErr := restoreFastInspectionBMHDocument(oc, name, restore)
+		if restoreErr != nil {
+			return nil, fmt.Errorf("recreating BareMetalHost %s with fast inspection: %v; restoring original: %w", name, err, restoreErr)
+		}
+		return nil, fmt.Errorf("recreating BareMetalHost %s with fast inspection: %w (original restored)", name, err)
+	}
+	return func() error {
+		return restoreFastInspectionBMHDocument(oc, name, restore)
+	}, nil
 }
 
 func waitForFastInspectionState(oc *exutil.CLI, name, wanted string, timeout time.Duration) fastInspectionBMH {
 	var current fastInspectionBMH
 	err := wait.PollUntilContextTimeout(context.Background(), 2*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
-		snapshot, err := fetchFastInspectionBMH(oc, name)
+		snapshot, err := fetchFastInspectionBMH(ctx, oc, name)
 		if err != nil {
 			e2e.Logf("Transient error getting BareMetalHost %s: %v", name, err)
 			return false, nil
@@ -228,7 +403,7 @@ func waitForFastInspectionState(oc *exutil.CLI, name, wanted string, timeout tim
 func waitForInitialFastInspection(oc *exutil.CLI, name string) {
 	var state string
 	err := wait.PollUntilContextTimeout(context.Background(), 2*time.Second, 20*time.Minute, true, func(ctx context.Context) (bool, error) {
-		host, err := fetchFastInspectionBMH(oc, name)
+		host, err := fetchFastInspectionBMH(ctx, oc, name)
 		if err != nil {
 			e2e.Logf("Transient error getting BareMetalHost %s: %v", name, err)
 			return false, nil
@@ -253,7 +428,7 @@ func waitForInitialFastInspection(oc *exutil.CLI, name string) {
 func waitForFastInspectionReinspect(oc *exutil.CLI, name string, previousEnd time.Time) fastInspectionBMH {
 	var current fastInspectionBMH
 	err := wait.PollUntilContextTimeout(context.Background(), 2*time.Second, 20*time.Minute, true, func(ctx context.Context) (bool, error) {
-		snapshot, err := fetchFastInspectionBMH(oc, name)
+		snapshot, err := fetchFastInspectionBMH(ctx, oc, name)
 		if err != nil {
 			e2e.Logf("Transient error getting BareMetalHost %s: %v", name, err)
 			return false, nil
@@ -278,6 +453,18 @@ func assertFastInspectionInventory(name string, data fastInspectionHardwareData)
 	o.Expect(hardware.CPU.Count).To(o.BeNumerically(">", 0), "HardwareData %s has no CPU count", name)
 	o.Expect(hardware.RAMMebibytes).To(o.BeNumerically(">", 0), "HardwareData %s has no memory", name)
 	o.Expect(hardware.NIC).NotTo(o.BeEmpty(), "HardwareData %s has no NICs", name)
+	for _, nic := range hardware.NIC {
+		o.Expect(nic.MAC).NotTo(o.BeEmpty(), "HardwareData %s has a NIC without a MAC address", name)
+	}
+	o.Expect(hardware.Storage).NotTo(o.BeEmpty(), "HardwareData %s has no storage devices", name)
+	hasSizedStorage := false
+	for _, disk := range hardware.Storage {
+		if disk.SizeBytes > 0 {
+			hasSizedStorage = true
+			break
+		}
+	}
+	o.Expect(hasSizedStorage).To(o.BeTrue(), "HardwareData %s has no storage device with a positive size", name)
 
 	if hardware.CPU.Arch != "" || hardware.CPU.Model != "" {
 		e2e.Logf("Fast inspection CPU: architecture=%q model=%q count=%d", hardware.CPU.Arch, hardware.CPU.Model, hardware.CPU.Count)
@@ -343,11 +530,12 @@ var _ = g.Describe("[OTP][sig-baremetal] IPI BareMetal", func() {
 		o.Expect(err).NotTo(o.HaveOccurred())
 
 		g.By("Rejecting an invalid inspectionMode")
-		_, err = patchFastInspectionBMHDryRun(oc, supported.Metadata.Name, `{"spec":{"inspectionMode":"banana"}}`)
+		output, err := patchFastInspectionBMHDryRun(oc, supported.Metadata.Name, `{"spec":{"inspectionMode":"banana"}}`)
 		o.Expect(err).To(o.HaveOccurred())
+		o.Expect(output).To(o.ContainSubstring("Unsupported value"))
 
 		g.By("Rejecting contradictory fast mode and disabled inspection annotation")
-		output, err := patchFastInspectionBMHDryRun(oc, supported.Metadata.Name, `{"metadata":{"annotations":{"inspect.metal3.io":"disabled"}},"spec":{"inspectionMode":"fast"}}`)
+		output, err = patchFastInspectionBMHDryRun(oc, supported.Metadata.Name, `{"metadata":{"annotations":{"inspect.metal3.io":"disabled"}},"spec":{"inspectionMode":"fast"}}`)
 		o.Expect(err).To(o.HaveOccurred())
 		o.Expect(output).To(o.ContainSubstring("inspect.metal3.io annotation and inspectionMode field have contradicting values"))
 
@@ -357,20 +545,33 @@ var _ = g.Describe("[OTP][sig-baremetal] IPI BareMetal", func() {
 		o.Expect(output).To(o.ContainSubstring("BMC driver ipmi does not support fast (out-of-band) inspection"))
 
 		g.By("Checking that an already-provisioned agent-inspected host still has HardwareData")
-		foundProvisionedHardwareData := false
-		for _, host := range hosts.Items {
-			mode := host.Spec.InspectionMode
-			if host.Status.Provisioning.State != "provisioned" || (mode != "" && mode != "agent") {
-				continue
-			}
-			data, err := getFastInspectionHardwareData(oc, host.Metadata.Name)
-			if err == nil && data.Spec.Hardware != nil {
-				e2e.Logf("Provisioned BareMetalHost %s inspected with agent mode has HardwareData", host.Metadata.Name)
-				foundProvisionedHardwareData = true
+		agentHostName := os.Getenv("FAST_INSPECTION_AGENT_BMH")
+		var agentHost *fastInspectionBMH
+		for i := range hosts.Items {
+			if hosts.Items[i].Metadata.Name == agentHostName {
+				agentHost = &hosts.Items[i]
 				break
 			}
 		}
-		o.Expect(foundProvisionedHardwareData).To(o.BeTrue(), "no provisioned BareMetalHost inspected with the default agent mode has HardwareData")
+		if agentHost == nil && agentHostName == "" {
+			for i := range hosts.Items {
+				if hosts.Items[i].Status.Provisioning.State == "provisioned" &&
+					(hosts.Items[i].Spec.InspectionMode == "" || hosts.Items[i].Spec.InspectionMode == "agent") {
+					agentHost = &hosts.Items[i]
+					agentHostName = hosts.Items[i].Metadata.Name
+					break
+				}
+			}
+		}
+		o.Expect(agentHost).NotTo(o.BeNil(), "FAST_INSPECTION_AGENT_BMH %s was not found", agentHostName)
+		o.Expect(agentHost.Status.Provisioning.State).To(o.Equal("provisioned"),
+			"FAST_INSPECTION_AGENT_BMH %s must be provisioned", agentHostName)
+		o.Expect(agentHost.Spec.InspectionMode).To(o.BeElementOf("", "agent"),
+			"FAST_INSPECTION_AGENT_BMH %s must use agent inspection mode", agentHostName)
+		data, err := getFastInspectionHardwareData(oc, agentHostName)
+		o.Expect(err).NotTo(o.HaveOccurred(), "failed to read agent-produced HardwareData for %s", agentHostName)
+		o.Expect(data.Spec.Hardware).NotTo(o.BeNil(), "agent-produced HardwareData %s has no hardware", agentHostName)
+		e2e.Logf("Provisioned BareMetalHost %s is the explicit agent-inspection regression fixture", agentHostName)
 	})
 
 	// author: snaoum@redhat.com
@@ -385,21 +586,28 @@ var _ = g.Describe("[OTP][sig-baremetal] IPI BareMetal", func() {
 				}
 			}
 			o.Expect(candidate).NotTo(o.BeNil(), "FAST_INSPECTION_BMH %s was not found", selected)
-			o.Expect(fastInspectionEligible(*candidate)).To(o.BeTrue(),
-				"FAST_INSPECTION_BMH %s must use inspectionMode fast, have no consumerRef, and use a Redfish, iDRAC, or iLO5 address", selected)
+			o.Expect(fastInspectionReenrollmentEligible(*candidate)).To(o.BeTrue(),
+				"FAST_INSPECTION_BMH %s must be available, unconsumed, not disabled, and use a Redfish, iDRAC, or iLO5 address", selected)
 		} else {
 			for i := range hosts.Items {
-				if fastInspectionEligible(hosts.Items[i]) {
+				if fastInspectionReenrollmentEligible(hosts.Items[i]) {
 					candidate = &hosts.Items[i]
 					break
 				}
 			}
 			if candidate == nil {
-				g.Skip("No unconsumed Redfish, iDRAC, or iLO5 BareMetalHost with inspectionMode fast found")
+				g.Skip("No available, unconsumed, non-disabled Redfish, iDRAC, or iLO5 BareMetalHost found")
 			}
 		}
 		name := candidate.Metadata.Name
 		e2e.Logf("Using BareMetalHost %s with BMC driver %s", name, bmcDriver(candidate.Spec.BMC.Address))
+
+		g.By("Re-enrolling the unused host with fast inspection to exercise initial inspection")
+		restoreBMH, err := recreateFastInspectionBMH(oc, name)
+		o.Expect(err).NotTo(o.HaveOccurred())
+		g.DeferCleanup(func() {
+			o.Expect(restoreBMH()).NotTo(o.HaveOccurred(), "failed to restore BareMetalHost %s after fast inspection test", name)
+		})
 
 		g.By("Waiting for the initial fast inspection to pass through inspecting and reach available")
 		waitForInitialFastInspection(oc, name)
@@ -417,14 +625,14 @@ var _ = g.Describe("[OTP][sig-baremetal] IPI BareMetal", func() {
 		assertFastInspectionDidNotBoot(name, initial, initialHardwareData)
 
 		g.By("Deleting HardwareData and requesting re-inspection")
-		err = oc.AsAdmin().WithoutNamespace().Run("delete").Args(
+		_, err = runFastInspectionCommandWithTimeout(oc.AsAdmin().WithoutNamespace().Run("delete").Args(
 			"hardwaredata", name, "-n", machineAPINamespace, "--wait=true",
-		).Execute()
+		))
 		o.Expect(err).NotTo(o.HaveOccurred())
-		_, err = oc.AsAdmin().WithoutNamespace().Run("annotate").Args(
+		_, err = runFastInspectionCommandWithTimeout(oc.AsAdmin().WithoutNamespace().Run("annotate").Args(
 			"baremetalhost", name, "-n", machineAPINamespace,
 			fastInspectionAnnotation+"=", "--overwrite",
-		).Output()
+		))
 		o.Expect(err).NotTo(o.HaveOccurred())
 
 		g.By("Waiting for re-inspection to return to available")
