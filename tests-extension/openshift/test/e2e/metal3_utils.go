@@ -488,3 +488,107 @@ func redfishGet(targetURL, username, password string) (string, error) {
 	}
 	return *result.Image, nil
 }
+
+// currentMetal3Pod returns the metal3 pod that is not being deleted, and
+// its phase, or "" if there is none. The metal3 deployment uses the
+// Recreate strategy, so during a rollout the only pod can be a terminating
+// one, or there can be none at all.
+func currentMetal3Pod(oc *exutil.CLI) (string, string, error) {
+	out, err := ocStdout(oc.AsAdmin().Run("get").Args("pods", "-n", machineAPINamespace, "-l", "baremetal.openshift.io/cluster-baremetal-operator=metal3-state", "-o=json"))
+	if err != nil {
+		return "", "", fmt.Errorf("failed to list metal3 pods: %w", err)
+	}
+	var pods struct {
+		Items []struct {
+			Metadata struct {
+				Name              string  `json:"name"`
+				DeletionTimestamp *string `json:"deletionTimestamp"`
+			} `json:"metadata"`
+			Status struct {
+				Phase string `json:"phase"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &pods); err != nil {
+		return "", "", fmt.Errorf("failed to parse metal3 pod list: %w", err)
+	}
+	// Skip pods being deleted and finished ones (an evicted pod stays in
+	// Failed without a deletion timestamp); prefer a Running pod.
+	name, phase := "", ""
+	for _, p := range pods.Items {
+		if p.Metadata.DeletionTimestamp != nil || p.Status.Phase == "Failed" || p.Status.Phase == "Succeeded" {
+			continue
+		}
+		if p.Status.Phase == "Running" {
+			return p.Metadata.Name, p.Status.Phase, nil
+		}
+		if name == "" {
+			name, phase = p.Metadata.Name, p.Status.Phase
+		}
+	}
+	return name, phase, nil
+}
+
+// getMetal3StatePod returns the running metal3 pod, waiting for one if a
+// rollout is in progress.
+func getMetal3StatePod(oc *exutil.CLI) string {
+	var name string
+	err := wait.PollUntilContextTimeout(context.Background(), 5*time.Second, 300*time.Second, true, func(context.Context) (bool, error) {
+		pod, phase, lerr := currentMetal3Pod(oc)
+		if lerr != nil {
+			e2e.Logf("%v", lerr)
+			return false, nil
+		}
+		if pod == "" || phase != "Running" {
+			e2e.Logf("Waiting for a running metal3 pod (current %q, phase %q)", pod, phase)
+			return false, nil
+		}
+		if !metal3IronicRunning(oc, pod) {
+			return false, nil
+		}
+		name = pod
+		return true, nil
+	})
+	compat_otp.AssertWaitPollNoErr(err, "No running metal3 pod")
+	return name
+}
+
+// metal3IronicRunning reports whether the metal3-ironic container of pod is
+// running now. Callers exec into it, and a Running pod can still have it
+// restarting after a crash.
+func metal3IronicRunning(oc *exutil.CLI, pod string) bool {
+	started, err := ocStdout(oc.AsAdmin().Run("get").Args("pod", pod, "-n", machineAPINamespace,
+		`-o=jsonpath={.status.containerStatuses[?(@.name=="metal3-ironic")].state.running.startedAt}`))
+	if err != nil || started == "" {
+		e2e.Logf("Container metal3-ironic in pod %s is not running (err: %v)", pod, err)
+		return false
+	}
+	return true
+}
+
+func waitForMetal3PodRecreated(oc *exutil.CLI, oldPod, reason string) string {
+	var metal3Pod string
+	err := wait.PollUntilContextTimeout(context.Background(), 10*time.Second, 300*time.Second, true, func(context.Context) (bool, error) {
+		newPod, phase, err := currentMetal3Pod(oc)
+		if err != nil {
+			e2e.Logf("%v", err)
+			return false, nil
+		}
+		if newPod == "" || newPod == oldPod {
+			e2e.Logf("Metal3 pod not recreated yet (current: %q, old: %s), waiting...", newPod, oldPod)
+			return false, nil
+		}
+		if phase != "Running" {
+			e2e.Logf("New metal3 pod %s status: %s, waiting for Running state", newPod, phase)
+			return false, nil
+		}
+		if !metal3IronicRunning(oc, newPod) {
+			return false, nil
+		}
+		metal3Pod = newPod
+		e2e.Logf("New metal3 pod %s is Running after %s", metal3Pod, reason)
+		return true, nil
+	})
+	compat_otp.AssertWaitPollNoErr(err, fmt.Sprintf("Metal3 pod was not recreated after %s", reason))
+	return metal3Pod
+}
