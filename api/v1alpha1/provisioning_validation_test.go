@@ -98,6 +98,7 @@ func TestVirtualMediaServerTLSValidateCipherStringSize(t *testing.T) {
 
 func TestValidateVirtualMediaTLSWithTLSDisabled(t *testing.T) {
 	virtualMediaServerTLS := &VirtualMediaServerTLS{MinTLSVersion: "VersionTLS12"}
+	groups := []configv1.TLSGroup{configv1.TLSGroupSecP384r1, configv1.TLSGroupSecP256r1}
 	tests := []struct {
 		name                   string
 		disableVirtualMediaTLS bool
@@ -111,6 +112,15 @@ func TestValidateVirtualMediaTLSWithTLSDisabled(t *testing.T) {
 		{
 			name:                  "TLS settings without disabling TLS",
 			virtualMediaServerTLS: virtualMediaServerTLS,
+		},
+		{
+			name:                  "explicit virtual-media groups",
+			virtualMediaServerTLS: &VirtualMediaServerTLS{MinTLSVersion: "VersionTLS12", Groups: groups},
+		},
+		{
+			name:                  "unusable virtual-media group",
+			virtualMediaServerTLS: &VirtualMediaServerTLS{MinTLSVersion: "VersionTLS12", Groups: []configv1.TLSGroup{"unusable"}},
+			wantError:             "virtualMediaServerTLS.groups",
 		},
 		{
 			name:                   "TLS settings while TLS is disabled",

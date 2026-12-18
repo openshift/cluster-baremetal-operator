@@ -59,6 +59,7 @@ import (
 	machinev1beta1 "github.com/openshift/api/machine/v1beta1"
 	osclientset "github.com/openshift/client-go/config/clientset/versioned"
 	metal3iov1alpha1 "github.com/openshift/cluster-baremetal-operator/api/v1alpha1"
+	"github.com/openshift/cluster-baremetal-operator/internal/tlsprofile"
 	"github.com/openshift/cluster-baremetal-operator/provisioning"
 	utiltls "github.com/openshift/controller-runtime-common/pkg/tls"
 	"github.com/openshift/library-go/pkg/operator/events"
@@ -339,7 +340,11 @@ func (r *ProvisioningReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	// Always re-validate the provisioning configuration is valid.
 	// This can occur if the CR was created prior to cbo getting upgraded.
-	if err := baremetalConfig.ValidateBaremetalProvisioningConfig(r.EnabledFeatures); err != nil {
+	err = baremetalConfig.ValidateBaremetalProvisioningConfig(r.EnabledFeatures)
+	if settings := baremetalConfig.Spec.VirtualMediaServerTLS; err == nil && settings != nil {
+		info.VirtualMediaTLSGroups, err = tlsprofile.EffectiveGroups(settings.Groups, tlsprofile.FIPSRequired())
+	}
+	if err != nil {
 		err = r.updateCOStatus(ReasonInvalidConfiguration, err.Error(), "Unable to apply Provisioning CR: invalid configuration")
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("unable to put %q ClusterOperator in Degraded state: %v", clusterOperatorName, err)
@@ -495,14 +500,17 @@ func (r *ProvisioningReconciler) provisioningInfo(ctx context.Context, provConfi
 	honorTLS := provisioning.ShouldHonorClusterTLSProfile(apiServer.Spec.TLSAdherence)
 
 	var tlsProfileSpec *osconfigv1.TLSProfileSpec
-	if honorTLS {
-		spec, err := utiltls.FetchAPIServerTLSProfile(ctx, r.Client)
+	if honorTLS && provConfig.DeletionTimestamp.IsZero() {
+		spec, err := utiltls.GetTLSProfileSpec(apiServer.Spec.TLSSecurityProfile)
 		if err != nil {
 			return nil, fmt.Errorf("unable to get TLS profile from APIServer: %w", err)
 		}
 		spec = r.FeatureGates.ApplyTLSProfileFeatureGates(spec)
+		spec, err = tlsprofile.ForCluster(spec)
+		if err != nil {
+			return nil, fmt.Errorf("unable to apply cluster TLS profile to Metal3 operands: %w", err)
+		}
 		tlsProfileSpec = &spec
-		provisioning.LogUnsupportedTLSGroups(spec.Groups)
 	}
 
 	infra, _ := r.OSClient.ConfigV1().Infrastructures().Get(ctx, "cluster", metav1.GetOptions{})
