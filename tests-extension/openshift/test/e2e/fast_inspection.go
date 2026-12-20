@@ -3,6 +3,7 @@ package baremetal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -124,8 +125,11 @@ func runFastInspectionCommand(ctx context.Context, command *exutil.CLI) (string,
 		output := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
 		return output, err
 	case <-ctx.Done():
-		_ = cmd.Process.Kill()
-		<-waitErr
+		killErr := cmd.Process.Kill()
+		waitResult := <-waitErr
+		if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+			return "", fmt.Errorf("%w; killing timed-out oc process: %v (wait result: %v)", ctx.Err(), killErr, waitResult)
+		}
 		return "", ctx.Err()
 	}
 }
@@ -274,7 +278,7 @@ func prepareFastInspectionBMHDocument(document map[string]any, mode string) (map
 	if !ok {
 		return nil, fmt.Errorf("BareMetalHost document has no metadata")
 	}
-	for _, field := range []string{"resourceVersion", "uid", "creationTimestamp", "generation", "managedFields", "ownerReferences"} {
+	for _, field := range []string{"resourceVersion", "uid", "creationTimestamp", "generation", "managedFields"} {
 		delete(metadata, field)
 	}
 	delete(prepared, "status")
@@ -334,11 +338,17 @@ func waitForFastInspectionBMHAvailable(oc *exutil.CLI, name string) error {
 
 func restoreFastInspectionBMHDocument(oc *exutil.CLI, name string, document map[string]any) error {
 	// Remove a possibly partial object before restoring the original snapshot.
-	_, _ = runFastInspectionCommandWithDuration(oc.AsAdmin().WithoutNamespace().Run("delete").Args(
+	deleteOutput, deleteErr := runFastInspectionCommandWithDuration(oc.AsAdmin().WithoutNamespace().Run("delete").Args(
 		"baremetalhost", name, "-n", machineAPINamespace, "--wait=true",
 	), fastInspectionDeleteTimeout)
 	if err := waitForFastInspectionBMHDeleted(oc, name); err != nil {
+		if deleteErr != nil {
+			return fmt.Errorf("deleting BareMetalHost %s: %v; waiting for deletion: %w", name, deleteErr, err)
+		}
 		return fmt.Errorf("waiting for BareMetalHost %s deletion: %w", name, err)
+	}
+	if deleteErr != nil && !strings.Contains(strings.ToLower(deleteOutput), "not found") {
+		e2e.Logf("Delete of BareMetalHost %s returned an error, but deletion completed: %v", name, deleteErr)
 	}
 	if err := createFastInspectionBMHDocument(oc, document); err != nil {
 		return err
@@ -436,11 +446,12 @@ func waitForFastInspectionReinspect(oc *exutil.CLI, name string, previousEnd tim
 		current = snapshot
 		start := snapshot.Status.OperationHistory.Inspect.Start
 		end := snapshot.Status.OperationHistory.Inspect.End
-		if snapshot.Status.Provisioning.State == "available" && !start.IsZero() && !end.IsZero() && !start.Before(previousEnd) {
+		_, annotationPresent := snapshot.Metadata.Annotations[fastInspectionAnnotation]
+		if snapshot.Status.Provisioning.State == "available" && !annotationPresent && !start.IsZero() && !end.IsZero() && !start.Before(previousEnd) {
 			e2e.Logf("BareMetalHost %s re-inspection finished; start %s is not before previous end %s", name, start, previousEnd)
 			return true, nil
 		}
-		e2e.Logf("BareMetalHost %s state is %q, inspection start %s, waiting for re-inspection to finish", name, snapshot.Status.Provisioning.State, start)
+		e2e.Logf("BareMetalHost %s state is %q, inspection start %s, annotation present=%t, waiting for re-inspection to finish", name, snapshot.Status.Provisioning.State, start, annotationPresent)
 		return false, nil
 	})
 	o.Expect(err).NotTo(o.HaveOccurred(), "BareMetalHost %s did not finish re-inspection", name)
