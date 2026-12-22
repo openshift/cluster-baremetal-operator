@@ -12,6 +12,7 @@ import (
 	o "github.com/onsi/gomega"
 	exutil "github.com/openshift/origin/test/extended/util"
 	compat_otp "github.com/openshift/origin/test/extended/util/compat_otp"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/wait"
 	e2e "k8s.io/kubernetes/test/e2e/framework"
 )
@@ -183,23 +184,26 @@ func createFastInspectionIPMIDryRun(oc *exutil.CLI, source fastInspectionBMH) (s
 	if bootMAC == "" {
 		bootMAC = "02:00:00:00:00:01"
 	}
-	manifest := map[string]any{
-		"apiVersion": "metal3.io/v1alpha1",
-		"kind":       "BareMetalHost",
-		"metadata": map[string]any{
-			"name":      fmt.Sprintf("fast-inspection-ipmi-dry-run-%d", time.Now().UnixNano()),
-			"namespace": machineAPINamespace,
-		},
-		"spec": map[string]any{
-			"online": false,
-			"bmc": map[string]any{
-				"address":                        "ipmi://192.0.2.1",
-				"credentialsName":                source.Spec.BMC.CredentialsName,
-				"disableCertificateVerification": source.Spec.BMC.DisableCertificateVerification,
-			},
-			"bootMACAddress": bootMAC,
-			"inspectionMode": fastInspectionMode,
-		},
+	manifest := &unstructured.Unstructured{}
+	manifest.SetAPIVersion("metal3.io/v1alpha1")
+	manifest.SetKind("BareMetalHost")
+	manifest.SetName(fmt.Sprintf("fast-inspection-ipmi-dry-run-%d", time.Now().UnixNano()))
+	manifest.SetNamespace(machineAPINamespace)
+	fields := []struct {
+		value any
+		path  []string
+	}{
+		{false, []string{"spec", "online"}},
+		{"ipmi://192.0.2.1", []string{"spec", "bmc", "address"}},
+		{source.Spec.BMC.CredentialsName, []string{"spec", "bmc", "credentialsName"}},
+		{source.Spec.BMC.DisableCertificateVerification, []string{"spec", "bmc", "disableCertificateVerification"}},
+		{bootMAC, []string{"spec", "bootMACAddress"}},
+		{fastInspectionMode, []string{"spec", "inspectionMode"}},
+	}
+	for _, field := range fields {
+		if err := unstructured.SetNestedField(manifest.Object, field.value, field.path...); err != nil {
+			return "", err
+		}
 	}
 	raw, err := json.Marshal(manifest)
 	if err != nil {
@@ -211,51 +215,45 @@ func createFastInspectionIPMIDryRun(oc *exutil.CLI, source fastInspectionBMH) (s
 	return strings.TrimSpace(stdout + "\n" + stderr), err
 }
 
-func getFastInspectionBMHDocument(oc *exutil.CLI, name string) (map[string]any, error) {
+func getFastInspectionBMHDocument(oc *exutil.CLI, name string) (*unstructured.Unstructured, error) {
 	raw, err := oc.AsAdmin().WithoutNamespace().Run("get").Args(
 		"baremetalhost", name, "-n", machineAPINamespace, "-o=json",
 	).Output()
 	if err != nil {
 		return nil, err
 	}
-	var document map[string]any
+	var document unstructured.Unstructured
 	if err := json.Unmarshal([]byte(raw), &document); err != nil {
 		return nil, fmt.Errorf("decoding BareMetalHost %s: %w", name, err)
 	}
-	return document, nil
+	return &document, nil
 }
 
-func prepareFastInspectionBMHDocument(document map[string]any, mode string) (map[string]any, error) {
-	raw, err := json.Marshal(document)
-	if err != nil {
-		return nil, err
-	}
-	var prepared map[string]any
-	if err := json.Unmarshal(raw, &prepared); err != nil {
-		return nil, err
-	}
-	metadata, ok := prepared["metadata"].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("BareMetalHost document has no metadata")
-	}
+func prepareFastInspectionBMHDocument(document *unstructured.Unstructured, mode string) (*unstructured.Unstructured, error) {
+	prepared := document.DeepCopy()
 	for _, field := range []string{"resourceVersion", "uid", "creationTimestamp", "generation", "managedFields"} {
-		delete(metadata, field)
+		unstructured.RemoveNestedField(prepared.Object, "metadata", field)
 	}
-	delete(prepared, "status")
-	spec, ok := prepared["spec"].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("BareMetalHost document has no spec")
-	}
+	unstructured.RemoveNestedField(prepared.Object, "status")
 	if mode == fastInspectionMode {
-		if annotations, ok := metadata["annotations"].(map[string]any); ok {
-			delete(annotations, fastInspectionAnnotation)
+		annotations, found, err := unstructured.NestedStringMap(prepared.Object, "metadata", "annotations")
+		if err != nil {
+			return nil, err
 		}
-		spec["inspectionMode"] = fastInspectionMode
+		if found {
+			delete(annotations, fastInspectionAnnotation)
+			if err := unstructured.SetNestedStringMap(prepared.Object, annotations, "metadata", "annotations"); err != nil {
+				return nil, err
+			}
+		}
+		if err := unstructured.SetNestedField(prepared.Object, fastInspectionMode, "spec", "inspectionMode"); err != nil {
+			return nil, err
+		}
 	}
 	return prepared, nil
 }
 
-func createFastInspectionBMHDocument(oc *exutil.CLI, document map[string]any) error {
+func createFastInspectionBMHDocument(oc *exutil.CLI, document *unstructured.Unstructured) error {
 	raw, err := json.Marshal(document)
 	if err != nil {
 		return err
@@ -297,7 +295,7 @@ func waitForFastInspectionBMHAvailable(oc *exutil.CLI, name string) error {
 	return nil
 }
 
-func restoreFastInspectionBMHDocument(oc *exutil.CLI, name string, document map[string]any) error {
+func restoreFastInspectionBMHDocument(oc *exutil.CLI, name string, document *unstructured.Unstructured) error {
 	// Remove a possibly partial object before restoring the original snapshot.
 	deleteStdout, deleteStderr, deleteErr := oc.AsAdmin().WithoutNamespace().Run("delete").Args(
 		"baremetalhost", name, "-n", machineAPINamespace, "--wait=false",
