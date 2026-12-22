@@ -12,7 +12,10 @@ import (
 	o "github.com/onsi/gomega"
 	exutil "github.com/openshift/origin/test/extended/util"
 	compat_otp "github.com/openshift/origin/test/extended/util/compat_otp"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 	e2e "k8s.io/kubernetes/test/e2e/framework"
 )
@@ -22,6 +25,10 @@ const (
 	fastInspectionAnnotation    = "inspect.metal3.io"
 	fastInspectionDeleteTimeout = 20 * time.Minute
 )
+
+var fastInspectionBMHGVR = schema.GroupVersionResource{
+	Group: "metal3.io", Version: "v1alpha1", Resource: "baremetalhosts",
+}
 
 type fastInspectionBMHList struct {
 	Items []fastInspectionBMH `json:"items"`
@@ -131,12 +138,6 @@ func fetchFastInspectionBMH(oc *exutil.CLI, name string) (fastInspectionBMH, err
 	return host, nil
 }
 
-func getFastInspectionBMH(oc *exutil.CLI, name string) fastInspectionBMH {
-	host, err := fetchFastInspectionBMH(oc, name)
-	o.Expect(err).NotTo(o.HaveOccurred(), "failed to get BareMetalHost %s", name)
-	return host
-}
-
 func getFastInspectionHardwareData(oc *exutil.CLI, name string) (fastInspectionHardwareData, error) {
 	raw, err := oc.AsAdmin().WithoutNamespace().Run("get").Args(
 		"hardwaredata", name, "-n", machineAPINamespace, "-o=json",
@@ -167,6 +168,7 @@ func supportsFastInspection(address string) bool {
 func fastInspectionReenrollmentEligible(host fastInspectionBMH) bool {
 	return host.Status.Provisioning.State == "available" &&
 		host.Spec.ConsumerRef == nil &&
+		host.Spec.InspectionMode != "disabled" &&
 		host.Metadata.Annotations[fastInspectionAnnotation] != "disabled" &&
 		supportsFastInspection(host.Spec.BMC.Address)
 }
@@ -216,17 +218,21 @@ func createFastInspectionIPMIDryRun(oc *exutil.CLI, source fastInspectionBMH) (s
 }
 
 func getFastInspectionBMHDocument(oc *exutil.CLI, name string) (*unstructured.Unstructured, error) {
-	raw, err := oc.AsAdmin().WithoutNamespace().Run("get").Args(
-		"baremetalhost", name, "-n", machineAPINamespace, "-o=json",
-	).Output()
+	return oc.AdminDynamicClient().Resource(fastInspectionBMHGVR).Namespace(machineAPINamespace).Get(
+		context.Background(), name, metav1.GetOptions{},
+	)
+}
+
+func fastInspectionBMHFromDocument(document *unstructured.Unstructured) (fastInspectionBMH, error) {
+	raw, err := json.Marshal(document.Object)
 	if err != nil {
-		return nil, err
+		return fastInspectionBMH{}, err
 	}
-	var document unstructured.Unstructured
-	if err := json.Unmarshal([]byte(raw), &document); err != nil {
-		return nil, fmt.Errorf("decoding BareMetalHost %s: %w", name, err)
+	var host fastInspectionBMH
+	if err := json.Unmarshal(raw, &host); err != nil {
+		return fastInspectionBMH{}, err
 	}
-	return &document, nil
+	return host, nil
 }
 
 func prepareFastInspectionBMHDocument(document *unstructured.Unstructured, mode string) (*unstructured.Unstructured, error) {
@@ -264,6 +270,30 @@ func createFastInspectionBMHDocument(oc *exutil.CLI, document *unstructured.Unst
 	return err
 }
 
+func deleteFastInspectionBMHDocument(oc *exutil.CLI, document *unstructured.Unstructured) error {
+	host, err := fastInspectionBMHFromDocument(document)
+	if err != nil {
+		return fmt.Errorf("decoding BareMetalHost %s before deletion: %w", document.GetName(), err)
+	}
+	if host.Spec.ConsumerRef != nil {
+		return fmt.Errorf("refusing to delete BareMetalHost %s because it is now consumed by %s", document.GetName(), host.Spec.ConsumerRef.Name)
+	}
+
+	uid := document.GetUID()
+	resourceVersion := document.GetResourceVersion()
+	if uid == "" || resourceVersion == "" {
+		return fmt.Errorf("BareMetalHost %s has no UID or resourceVersion", document.GetName())
+	}
+	return oc.AdminDynamicClient().Resource(fastInspectionBMHGVR).Namespace(machineAPINamespace).Delete(
+		context.Background(), document.GetName(), metav1.DeleteOptions{
+			Preconditions: &metav1.Preconditions{
+				UID:             &uid,
+				ResourceVersion: &resourceVersion,
+			},
+		},
+	)
+}
+
 func waitForFastInspectionBMHDeleted(oc *exutil.CLI, name string) error {
 	err := wait.PollUntilContextTimeout(context.Background(), 2*time.Second, fastInspectionDeleteTimeout, true, func(context.Context) (bool, error) {
 		stdout, stderr, err := oc.AsAdmin().WithoutNamespace().Run("get").Args(
@@ -297,18 +327,17 @@ func waitForFastInspectionBMHAvailable(oc *exutil.CLI, name string) error {
 
 func restoreFastInspectionBMHDocument(oc *exutil.CLI, name string, document *unstructured.Unstructured) error {
 	// Remove a possibly partial object before restoring the original snapshot.
-	deleteStdout, deleteStderr, deleteErr := oc.AsAdmin().WithoutNamespace().Run("delete").Args(
-		"baremetalhost", name, "-n", machineAPINamespace, "--wait=false",
-	).Outputs()
-	deleteOutput := strings.TrimSpace(deleteStdout + "\n" + deleteStderr)
-	if err := waitForFastInspectionBMHDeleted(oc, name); err != nil {
-		if deleteErr != nil {
-			return fmt.Errorf("deleting BareMetalHost %s: %v; waiting for deletion: %w", name, deleteErr, err)
-		}
-		return fmt.Errorf("waiting for BareMetalHost %s deletion: %w", name, err)
+	current, err := getFastInspectionBMHDocument(oc, name)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("getting BareMetalHost %s before restoration: %w", name, err)
 	}
-	if deleteErr != nil && !strings.Contains(strings.ToLower(deleteOutput), "not found") {
-		e2e.Logf("Delete of BareMetalHost %s returned an error, but deletion completed: %v", name, deleteErr)
+	if err == nil {
+		if err := deleteFastInspectionBMHDocument(oc, current); err != nil {
+			return fmt.Errorf("deleting BareMetalHost %s before restoration: %w", name, err)
+		}
+		if err := waitForFastInspectionBMHDeleted(oc, name); err != nil {
+			return fmt.Errorf("waiting for BareMetalHost %s deletion: %w", name, err)
+		}
 	}
 	if err := createFastInspectionBMHDocument(oc, document); err != nil {
 		return err
@@ -321,6 +350,13 @@ func recreateFastInspectionBMH(oc *exutil.CLI, name string) (func() error, error
 	if err != nil {
 		return nil, fmt.Errorf("saving BareMetalHost %s: %w", name, err)
 	}
+	host, err := fastInspectionBMHFromDocument(original)
+	if err != nil {
+		return nil, fmt.Errorf("decoding BareMetalHost %s: %w", name, err)
+	}
+	if !fastInspectionReenrollmentEligible(host) {
+		return nil, fmt.Errorf("BareMetalHost %s is no longer eligible for fast-inspection re-enrollment", name)
+	}
 	prepared, err := prepareFastInspectionBMHDocument(original, fastInspectionMode)
 	if err != nil {
 		return nil, fmt.Errorf("preparing BareMetalHost %s: %w", name, err)
@@ -330,14 +366,8 @@ func recreateFastInspectionBMH(oc *exutil.CLI, name string) (func() error, error
 		return nil, fmt.Errorf("preparing BareMetalHost %s for restoration: %w", name, err)
 	}
 
-	if _, err := oc.AsAdmin().WithoutNamespace().Run("delete").Args(
-		"baremetalhost", name, "-n", machineAPINamespace, "--wait=false",
-	).Output(); err != nil {
-		restoreErr := restoreFastInspectionBMHDocument(oc, name, restore)
-		if restoreErr == nil {
-			return nil, fmt.Errorf("deleting BareMetalHost %s: %v (original restored)", name, err)
-		}
-		return nil, fmt.Errorf("deleting BareMetalHost %s: %w; restoring original: %v", name, err, restoreErr)
+	if err := deleteFastInspectionBMHDocument(oc, original); err != nil {
+		return nil, fmt.Errorf("deleting BareMetalHost %s: %w", name, err)
 	}
 	if err := waitForFastInspectionBMHDeleted(oc, name); err != nil {
 		restoreErr := restoreFastInspectionBMHDocument(oc, name, restore)
