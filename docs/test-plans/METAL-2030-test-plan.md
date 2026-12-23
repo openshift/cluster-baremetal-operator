@@ -8,14 +8,14 @@
 | Tracking story | [METAL-2078](https://redhat.atlassian.net/browse/METAL-2078) |
 | Parent feature | [OCPSTRAT-3127](https://redhat.atlassian.net/browse/OCPSTRAT-3127), phase 1, OpenShift 5.2 |
 | Status | Draft |
-| Revision | 0.6 |
+| Revision | 0.7 |
 | Date | 2026-12-23 |
 
 ## 1. Introduction
 
 ### 1.1 Document identifier
 
-This document is CBO-MTP-METAL-2030, revision 0.6. It plans the testing for METAL-2030. Later revisions are recorded in section 6.2.
+This document is CBO-MTP-METAL-2030, revision 0.7. It plans the testing for METAL-2030. Later revisions are recorded in section 6.2.
 
 ### 1.2 Scope
 
@@ -128,7 +128,7 @@ Epic exit requires every integrity level 4 case to pass. A failed level 4 case c
 
 **Static audit.** Read baremetal-operator, the Ironic image repositories, ironic-standalone-operator, and cluster-api-provider-metal3 for a branch on `Infrastructure.status.platformStatus.type`. The pass condition is that those components do not decide activation from that field. Cluster-baremetal-operator remains the activation trigger.
 
-**System.** Install a cluster, wait until the lab creates `provisioning-configuration` with `provisioningNetwork: Disabled`, and read ClusterOperator, pod, and Infrastructure status. Repeat for UPI and SNO. Run one `none` install and one `none` upgrade on a payload that contains the same CBO commit.
+**System.** Install a cluster and read ClusterOperator, pod, and Infrastructure status. When `SCALE_UPI=true`, wait until the lab creates `provisioning-configuration` with `provisioningNetwork: Disabled`. UPI and SNO installs leave `SCALE_UPI` unset and prove only the install. Metal startup is TC-SYS-006. Run one `none` install and one `none` upgrade on a payload that contains the same CBO commit.
 
 A test level starts only when its entry conditions in section 3.6 hold. A product failure is a failed test, not a reason to skip the level.
 
@@ -204,7 +204,7 @@ Unit and audit cases are included here so the traceability matrix has one list. 
 | Installer, MCO, CNO, ingress, and other non-Metal operators | Separate epics under OCPSTRAT-3127 |
 | `platform: external` with `cloudControllerManager: External`, and `platformName: oci` | Those request a user-supplied cloud controller manager. This epic is the no-CCM path. `platformName: lab` is the value under test. |
 | `platform: baremetal` behavior changes | IPI bare metal stays on its own path. TC-UNIT-003 guards it. |
-| Assisted Installer, Hive, and Agent-based install matrices | Owned by those install methods. UPI and SNO are the Metal-owned proof that CBO, baremetal-operator, and Ironic start. The epic acceptance criterion for the other install methods stays open until those owners report their jobs. |
+| Assisted Installer, Hive, and Agent-based install matrices | Owned by those install methods. UPI and SNO are the Metal-owned proof that CBO starts. Metal3, baremetal-operator, and Ironic startup is TC-SYS-006. The epic acceptance criterion for the other install methods stays open until those owners report their jobs. |
 | Image-based install, which still allows only `none` | Follows the agent-install work, outside this effort |
 | dev-scripts `make` as an `external` install | That target writes `platform: baremetal` and does not read `AGENT_PLATFORM_TYPE` |
 
@@ -478,7 +478,7 @@ The SNO workflow includes the UPI scale step. That step adds a worker only when 
 | A rehearsal uses a nightly older than `900ea182`. | 4 | Discard the log. Section 3.6. |
 | `platformName: oci` or an explicit external cloud controller manager is copied into the lab patch. | 4 | The patch in PR 90221 sets `lab` and leaves the CCM unset. Reject a change that sets `oci`. |
 | Readers treat the unit tests, or the UPI and SNO passes, as full epic exit. | 4 | TC-SYS-001 and TC-SYS-002 passed without starting metal3. TC-SYS-006 passed, reported 2026-12-22. TC-SYS-004, TC-SYS-005, TC-DOC-001, and TC-QE-001 are still open. METAL-2050 being Closed does not close the epic. |
-| The epic's Assisted, Hive, and Agent scenarios have no Metal job. | 2 | UPI and SNO prove the operator path. Epic exit still needs those owners to report their jobs, or an explicit waiver on METAL-2030. |
+| The epic's Assisted, Hive, and Agent scenarios have no Metal job. | 2 | UPI and SNO prove the install path with `SCALE_UPI` unset. Metal startup is TC-SYS-006. Epic exit still needs those owners to report their jobs, or an explicit waiver on METAL-2030. |
 
 ## 5. Approvals
 
@@ -516,3 +516,4 @@ File a change to this plan as a pull request against `docs/test-plans/METAL-2030
 | 0.4 | 2026-12-21 | Add TC-SYS-006, a level 4 case for `metal-upi-ovn-ipv4-external-platform-day2-scale-f14`. UPI and SNO installs stay recorded separately and do not prove metal startup. |
 | 0.5 | 2026-12-22 | Record TC-SYS-006 as pass. The job is `metal-upi-ovn-ipv4-external-platform-day2-scale-f14`. |
 | 0.6 | 2026-12-23 | A failed level 4 case cannot be waived unless section 1.5.3 is changed in the same pull request. |
+| 0.7 | 2026-12-23 | UPI and SNO installs with `SCALE_UPI` unset prove the install only. Metal3, baremetal-operator, and Ironic startup is TC-SYS-006. |
