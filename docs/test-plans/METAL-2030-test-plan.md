@@ -8,14 +8,14 @@
 | Tracking story | [METAL-2078](https://redhat.atlassian.net/browse/METAL-2078) |
 | Parent feature | [OCPSTRAT-3127](https://redhat.atlassian.net/browse/OCPSTRAT-3127), phase 1, OpenShift 5.2 |
 | Status | Draft |
-| Revision | 0.5 |
-| Date | 2026-12-22 |
+| Revision | 0.6 |
+| Date | 2026-12-23 |
 
 ## 1. Introduction
 
 ### 1.1 Document identifier
 
-This document is CBO-MTP-METAL-2030, revision 0.5. It plans the testing for METAL-2030. Later revisions are recorded in section 6.2.
+This document is CBO-MTP-METAL-2030, revision 0.6. It plans the testing for METAL-2030. Later revisions are recorded in section 6.2.
 
 ### 1.2 Scope
 
@@ -93,7 +93,7 @@ The integrity level is the consequence if the test item fails in the field.
 | 2 | A required job, document, or QE plan is missing, while the product behavior is already proven at level 4 | Docs, Polarion, job schedule |
 | 1 | Wording drift that does not change enablement | Sample install-config text owned by OSDOCS-24609 |
 
-Epic exit requires every integrity level 4 case to pass. A level 3 failure blocks exit unless this document records a waiver in section 6.2. Level 2 items block the epic acceptance criterion they trace to. Level 1 items are fixed with the documentation work.
+Epic exit requires every integrity level 4 case to pass. A failed level 4 case cannot be waived unless this exit sentence is changed in the same pull request. A level 3 failure blocks exit unless this document records a waiver in section 6.2. Level 2 items block the epic acceptance criterion they trace to. Level 1 items are fixed with the documentation work.
 
 #### 1.5.4 Resources summary
 
@@ -506,7 +506,7 @@ Approval means the approver accepts this plan as the test basis for METAL-2030. 
 
 ### 6.2 Document change procedures and history
 
-File a change to this plan as a pull request against `docs/test-plans/METAL-2030-test-plan.md`. A change that drops a level 4 case, or that waives a failed level 3 or level 4 case, needs the Metal feature owner to approve the pull request and needs a row in the history below. Editorial fixes do not.
+File a change to this plan as a pull request against `docs/test-plans/METAL-2030-test-plan.md`. A change that drops a level 4 case, or that waives a failed level 3 case, needs the Metal feature owner to approve the pull request and needs a row in the history below. A failed level 4 case cannot be waived. Accepting a level 4 failure requires the same pull request to change the exit sentence in section 1.5.3, with the Metal feature owner's approval and a history row. Editorial fixes do not.
 
 | Revision | Date | Description |
 |---|---|---|
@@ -515,3 +515,4 @@ File a change to this plan as a pull request against `docs/test-plans/METAL-2030
 | 0.3 | 2026-12-21 | The scale step creates the Provisioning CR only when `SCALE_UPI=true`. Pass conditions match `baremetal-lab-upi-platform-check`, including `Progressing=False` and `Degraded=False`. A BMC path passes only when both platforms have a comparable host. |
 | 0.4 | 2026-12-21 | Add TC-SYS-006, a level 4 case for `metal-upi-ovn-ipv4-external-platform-day2-scale-f14`. UPI and SNO installs stay recorded separately and do not prove metal startup. |
 | 0.5 | 2026-12-22 | Record TC-SYS-006 as pass. The job is `metal-upi-ovn-ipv4-external-platform-day2-scale-f14`. |
+| 0.6 | 2026-12-23 | A failed level 4 case cannot be waived unless section 1.5.3 is changed in the same pull request. |
